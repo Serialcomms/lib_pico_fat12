@@ -1,0 +1,361 @@
+/*
+ * Copyright (c) 2026 Serialcomms (GitHub).
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * flash_files: the Pico writing files on its own USB flash disk.
+ *
+ * The board is a USB disk (lib_pico_usb's flash disk, 512 KB, FAT12) and a
+ * serial port. Each boot it counts itself in BOOTS.TXT and logs a line in
+ * LOGS/BOOT.LOG; from the serial console it can list, write, show and
+ * remove files. Each time, the disk is ejected from the host while the
+ * Pico works on it and given back afterwards, so the host sees the medium
+ * change and reads the new contents.
+ *
+ * Console keys:
+ *
+ *   l  list       every file and directory, with sizes
+ *   a  append     a line with the uptime to LOGS/NOTES.TXT
+ *   t  type       show LOGS/NOTES.TXT
+ *   x  remove     delete LOGS/NOTES.TXT
+ *   f  free       free space
+ *   w  protect    write-protect the disk for the host, or allow writes
+ *   R  reboot     orderly: the disk is written back first
+ *   B  BOOTSEL    reboot into the USB bootloader
+ *   h  help
+ *
+ * Timestamps: there is no clock, so files are stamped with the build time
+ * plus the uptime.
+ *
+ * BUILD OPTIONS
+ *
+ *   -DLIB_PICO_USB_PATH=...     lib_pico_usb_Preview checkout (default: beside this repository)
+ *   -DUF2_VERSION=V01           suffix of the .uf2 copy, shown on the banner
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pico/stdlib.h"
+#include "pico/unique_id.h"
+
+#include "pico_usb/usb_device.h"
+#include "pico_usb/usb_cdc.h"
+#include "pico_usb/usb_msc.h"
+#include "pico_usb/usb_msc_flash.h"
+#include "fat12/fat12_usb_msc.h"
+
+#include "build_version.h"  /* BUILD_GIT_HASH, generated at build time */
+
+#if PICO_RP2350
+#define CHIP_NAME       "RP2350"
+#else
+#define CHIP_NAME       "RP2040"
+#endif
+
+#define NOTES_PATH      "LOGS/NOTES.TXT"
+#define LIST_DEPTH_MAX  4
+
+static usb_cdc_t serial;
+static usb_msc_t msc;
+static usb_msc_flash_t disk;
+static bool port_open;
+
+static uint32_t now_s(void) {
+    return to_ms_since_boot(get_absolute_time()) / 1000u;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Clock: the build time plus the uptime                                     */
+/* ------------------------------------------------------------------------- */
+
+static unsigned build_month(void) {
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *found = strstr(months, (const char[]) { __DATE__[0], __DATE__[1], __DATE__[2], '\0' });
+
+    return found != NULL ? (unsigned) (found - months) / 3u + 1u : 1u;
+}
+
+/* Within the build day: past midnight it stays at 23:59:58 */
+static fat12_time_t build_time_plus_uptime(void) {
+    unsigned year = (unsigned) atoi(__DATE__ + 7);
+    unsigned day = (unsigned) atoi(__DATE__ + 4);
+    uint32_t seconds = (uint32_t) (atoi(__TIME__) * 3600 + atoi(__TIME__ + 3) * 60 + atoi(__TIME__ + 6)) + now_s();
+
+    if (seconds >= 86400u) {
+        seconds = 86398u;
+    }
+    return fat12_timestamp(year, build_month(), day, seconds / 3600u, seconds / 60u % 60u, seconds % 60u);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Working on the disk                                                       */
+/* ------------------------------------------------------------------------- */
+
+static void report(const char *what, fat12_result_t result) {
+    if (result != FAT12_OK) {
+        printf("%s: %s\r\n", what, fat12_result_string(result));
+    }
+}
+
+/* Mount (the host loses the disk), run the job, unmount (it gets it back) */
+static void with_disk(void (*job)(fat12_volume_t *volume)) {
+    fat12_usb_msc_t fs;
+    fat12_result_t result = fat12_usb_msc_mount(&fs, &msc, &disk, build_time_plus_uptime);
+
+    if (result != FAT12_OK) {
+        report("mount", result);
+        return;
+    }
+
+    job(&fs.volume);
+    report("unmount", fat12_usb_msc_unmount(&fs));
+}
+
+static fat12_result_t append_line(fat12_volume_t *volume, const char *path, const char *line) {
+    fat12_file_t file;
+    uint32_t written;
+    fat12_result_t result = fat12_open(volume, &file, path, FAT12_WRITE | FAT12_CREATE | FAT12_APPEND);
+
+    if (result != FAT12_OK) {
+        return result;
+    }
+
+    result = fat12_write(&file, line, (uint32_t) strlen(line), &written);
+    if (result == FAT12_OK) {
+        result = fat12_close(&file);
+    } else {
+        fat12_close(&file);
+    }
+    return result;
+}
+
+/* BOOTS.TXT holds the number of boots so far */
+static uint32_t count_boot(fat12_volume_t *volume) {
+    char text[16] = "0";
+    fat12_file_t file;
+    uint32_t got = 0;
+    uint32_t boots;
+
+    if (fat12_open(volume, &file, "BOOTS.TXT", FAT12_READ) == FAT12_OK) {
+        fat12_read(&file, text, sizeof text - 1, &got);
+        text[got] = '\0';
+        fat12_close(&file);
+    }
+
+    boots = (uint32_t) strtoul(text, NULL, 10) + 1u;
+    snprintf(text, sizeof text, "%lu\r\n", (unsigned long) boots);
+
+    if (fat12_open(volume, &file, "BOOTS.TXT", FAT12_WRITE | FAT12_CREATE | FAT12_TRUNCATE) == FAT12_OK) {
+        fat12_write(&file, text, (uint32_t) strlen(text), &got);
+        report("BOOTS.TXT", fat12_close(&file));
+    }
+    return boots;
+}
+
+static void boot_job(fat12_volume_t *volume) {
+    char line[96];
+    uint32_t boots = count_boot(volume);
+    fat12_result_t result = fat12_mkdir(volume, "LOGS");
+
+    if (result != FAT12_EXISTS) {
+        report("mkdir LOGS", result);
+    }
+
+    snprintf(line, sizeof line, "boot %lu: flash_files %s (%s) on %s\r\n", (unsigned long) boots, UF2_VERSION,
+             BUILD_GIT_HASH, PICO_BOARD);
+    report("LOGS/BOOT.LOG", append_line(volume, "LOGS/BOOT.LOG", line));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Console jobs                                                              */
+/* ------------------------------------------------------------------------- */
+
+static void list_dir(fat12_volume_t *volume, const char *path, int depth) {
+    fat12_dir_t dir;
+    fat12_info_t info;
+    char child[64];
+    fat12_result_t result = fat12_opendir(volume, &dir, path);
+
+    if (result != FAT12_OK) {
+        report(path, result);
+        return;
+    }
+
+    while ((result = fat12_readdir(&dir, &info)) == FAT12_OK) {
+        printf("%*s%-12s", depth * 2 + 2, "", info.name);
+        if (info.directory) {
+            printf("  <DIR>\r\n");
+            snprintf(child, sizeof child, "%s/%s", path, info.name);
+            if (depth < LIST_DEPTH_MAX) {
+                list_dir(volume, child, depth + 1);
+            }
+        } else {
+            printf("  %7lu\r\n", (unsigned long) info.size);
+        }
+    }
+
+    if (result != FAT12_END) {
+        report(path, result);
+    }
+}
+
+static void list_job(fat12_volume_t *volume) {
+    printf("\r\n/\r\n");
+    list_dir(volume, "", 0);
+}
+
+static void append_job(fat12_volume_t *volume) {
+    char line[48];
+
+    snprintf(line, sizeof line, "note at %lu s\r\n", (unsigned long) now_s());
+    report(NOTES_PATH, append_line(volume, NOTES_PATH, line));
+    printf("\r\nappended to %s: %s", NOTES_PATH, line);
+}
+
+static void type_job(fat12_volume_t *volume) {
+    fat12_file_t file;
+    char buf[128];
+    uint32_t got;
+    fat12_result_t result = fat12_open(volume, &file, NOTES_PATH, FAT12_READ);
+
+    printf("\r\n");
+    if (result != FAT12_OK) {
+        report(NOTES_PATH, result);
+        return;
+    }
+
+    while (fat12_read(&file, buf, sizeof buf, &got) == FAT12_OK && got > 0) {
+        fwrite(buf, 1, got, stdout);
+    }
+    fat12_close(&file);
+}
+
+static void remove_job(fat12_volume_t *volume) {
+    fat12_result_t result = fat12_remove(volume, NOTES_PATH);
+
+    printf("\r\n");
+    if (result == FAT12_OK) {
+        printf("removed %s\r\n", NOTES_PATH);
+    } else {
+        report(NOTES_PATH, result);
+    }
+}
+
+static void free_job(fat12_volume_t *volume) {
+    uint32_t bytes;
+    fat12_result_t result = fat12_free_bytes(volume, &bytes);
+
+    if (result == FAT12_OK) {
+        printf("\r\n%lu KB free of %lu KB\r\n", (unsigned long) (bytes / 1024),
+               (unsigned long) (usb_msc_flash_size(&disk) / 1024));
+    } else {
+        report("free", result);
+    }
+}
+
+static void toggle_write_protect(void) {
+    bool protect = !usb_msc_read_only(&msc);
+
+    usb_msc_set_read_only(&msc, protect);
+    printf("\r\nhost write protect %s (the Pico can still write)\r\n", protect ? "on" : "off");
+}
+
+static void reboot(bool to_bootsel) {
+    printf("\r\n%s\r\n", to_bootsel ? "rebooting to BOOTSEL" : "rebooting");
+    usb_cdc_write_flush(&serial, 100);
+    usb_msc_sync(&msc);
+    usb_device_reboot(to_bootsel);
+}
+
+static void print_help(void) {
+    printf("\r\n[l] list  [a] append  [t] type  [x] remove  [f] free  [w] write protect  [R] reboot  "
+           "[B] BOOTSEL  [h] help\r\n");
+}
+
+static void print_banner(void) {
+    printf("\r\nflash_files %s (%s) on %s %s, disk %lu KB at 0x%06lx\r\n", UF2_VERSION, BUILD_GIT_HASH, PICO_BOARD,
+           CHIP_NAME, (unsigned long) (usb_msc_flash_size(&disk) / 1024), (unsigned long) usb_msc_flash_offset(&disk));
+    print_help();
+}
+
+static void handle_key(int key) {
+    switch (key) {
+        case 'l': with_disk(list_job); break;
+        case 'a': with_disk(append_job); break;
+        case 't': with_disk(type_job); break;
+        case 'x': with_disk(remove_job); break;
+        case 'f': with_disk(free_job); break;
+        case 'w': toggle_write_protect(); break;
+        case 'R': reboot(false); break;
+        case 'B': reboot(true); break;
+        case '\r': case '\n': break;
+        default: print_help(); break;
+    }
+}
+
+static void console_poll(void) {
+    bool open = usb_cdc_connected(&serial);
+    int key;
+
+    if (open && !port_open) {
+        print_banner();
+    }
+    port_open = open;
+
+    while ((key = usb_cdc_read_char(&serial)) >= 0) {
+        handle_key(key);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Start-up                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void storage_start(void) {
+    static char serial_number[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
+    static const usb_msc_config_t msc_config = {
+        .name = "Pico flash disk",
+        .vendor = "RPi",
+        .product = "Pico flash files",
+        .revision = "1.0",
+        .serial = serial_number,
+    };
+    usb_msc_medium_t medium;
+
+    pico_get_unique_board_id_string(serial_number, sizeof serial_number);
+    if (!usb_msc_init(&msc, &msc_config)) {
+        panic("flash_files: no async context (no free user IRQ?)");
+    }
+
+    /* A blank disk is formatted here */
+    if (!usb_msc_flash_init(&disk)) {
+        panic("flash_files: the flash disk overlaps the program");
+    }
+    usb_msc_flash_medium(&disk, &medium);
+    usb_msc_insert(&msc, &medium);
+}
+
+int main(void) {
+    static const usb_device_config_t device_config = {
+        .vendor_id = 0x2E8A,                /* Raspberry Pi */
+        .product_id = 0x0016,
+        .device_version = DEVICE_VERSION,
+        .manufacturer = "Serialcomms",
+        .product = "Pico flash files",
+        .max_power_ma = 100,
+    };
+
+    usb_cdc_init(&serial, NULL);
+    usb_cdc_stdio_init(&serial);
+    storage_start();
+
+    /* Before USB is up the host has nothing to lose */
+    with_disk(boot_job);
+    usb_device_init(&device_config);
+
+    while (true) {
+        console_poll();
+    }
+}
