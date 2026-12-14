@@ -26,7 +26,7 @@ rm -rf "$WORK"
 mkdir -p "$WORK/src" "$WORK/out"
 
 # ---- images ----
-mkfs.fat -C -F 12 -r 64 -n "SMALL" "$WORK/fat12_64k.img" 64 >/dev/null
+mkfs.fat -C -F 12 -r 64 -n "SMALL" -i 1234ABCD "$WORK/fat12_64k.img" 64 >/dev/null
 mkfs.fat -C -F 12 -s 1 -r 512 "$WORK/fat12_512k.img" 512 >/dev/null
 mkfs.fat -C -F 12 "$WORK/fat12_2m.img" 2048 >/dev/null
 mkfs.fat -C -F 12 "$WORK/fat12_8m.img" 8192 >/dev/null

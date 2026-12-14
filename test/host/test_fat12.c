@@ -220,6 +220,29 @@ TEST(test_mounts_fat12_images) {
     }
 }
 
+TEST(test_reads_the_volume_label) {
+    char label[FAT12_LABEL_SIZE];
+    uint32_t serial;
+
+    /* mkfs.fat -n SMALL -i 1234ABCD: a root label entry and the boot record */
+    CHECK(load_image("fat12_64k.img"));
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_volume_label(&volume, label, &serial), FAT12_OK);
+    CHECK(strcmp(label, "SMALL") == 0);
+    CHECK(serial == 0x1234ABCDu);
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    ram_device_free(&ram);
+
+    /* no -n: the boot record says "NO NAME" and there is no label */
+    CHECK(load_image("fat12_512k.img"));
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_volume_label(&volume, label, &serial), FAT12_OK);
+    CHECK(label[0] == '\0');
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    CHECK_RESULT(fat12_volume_label(&volume, label, &serial), FAT12_INVALID);
+    ram_device_free(&ram);
+}
+
 TEST(test_refuses_what_is_not_fat12) {
     CHECK(load_image("fat16_16m.img"));
     CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_NOT_FAT12);
@@ -386,6 +409,20 @@ TEST(test_writes_on_the_usb_flash_disk_format) {
         return;
     }
     fclose(f);
+
+    /* its label: the chip, here the host build's default */
+    {
+        char label[FAT12_LABEL_SIZE];
+        uint32_t serial;
+
+        CHECK(load_image("pico_usb.img"));
+        CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+        CHECK_RESULT(fat12_volume_label(&volume, label, &serial), FAT12_OK);
+        CHECK(strcmp(label, "RP2350") == 0);
+        CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+        ram_device_free(&ram);
+    }
+
     write_scenario("pico_usb.img", "written_pico_usb.img");
 }
 
@@ -614,6 +651,7 @@ int main(int argc, char **argv) {
     workdir = argv[1];
 
     run_test_mounts_fat12_images();
+    run_test_reads_the_volume_label();
     run_test_refuses_what_is_not_fat12();
     run_test_writes_files_fsck_and_mtools_accept();
     run_test_writes_on_the_usb_flash_disk_format();

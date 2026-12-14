@@ -40,6 +40,7 @@ extern "C" {
 
 #define FAT12_BLOCK_SIZE        512u
 #define FAT12_NAME_SIZE         13u     /* "FILENAME.EXT" and its NUL */
+#define FAT12_LABEL_SIZE        12u     /* volume label and its NUL */
 
 typedef enum {
     FAT12_OK = 0,
@@ -183,6 +184,11 @@ fat12_result_t fat12_opendir(fat12_volume_t *volume, fat12_dir_t *dir, const cha
 fat12_result_t fat12_readdir(fat12_dir_t *dir, fat12_info_t *info);
 
 fat12_result_t fat12_free_bytes(fat12_volume_t *volume, uint32_t *bytes);
+
+/* The volume label, without trailing spaces ("" if none), and the serial
+ * number (0 if none). The label comes from the root directory, or else
+ * the boot block, as DOS does it. */
+fat12_result_t fat12_volume_label(fat12_volume_t *volume, char label[FAT12_LABEL_SIZE], uint32_t *serial);
 
 fat12_time_t fat12_timestamp(unsigned year, unsigned month, unsigned day, unsigned hour, unsigned minute,
                              unsigned second);

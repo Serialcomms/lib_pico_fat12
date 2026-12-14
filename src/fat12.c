@@ -1512,6 +1512,80 @@ fat12_result_t fat12_free_bytes(fat12_volume_t *volume, uint32_t *bytes) {
     return FAT12_OK;
 }
 
+/* Copies an 11-character label without its trailing spaces */
+static void copy_label(char *dest, const uint8_t *src) {
+    size_t len = NAME_LENGTH;
+
+    while (len > 0 && src[len - 1] == ' ') {
+        len--;
+    }
+    memcpy(dest, src, len);
+    dest[len] = '\0';
+}
+
+static bool entry_is_label(const uint8_t *entry) {
+    return entry[0] != NAME_DELETED && !entry_is_long_name(entry) && (entry[DIR_ATTR] & ATTR_VOLUME_ID);
+}
+
+/* The label entry in the root directory, which DOS treats as the label */
+static fat12_result_t find_root_label(fat12_volume_t *v, char *label, bool *found) {
+    *found = false;
+
+    for (uint32_t index = 0; index < v->root_entries; index++) {
+        uint32_t lba = v->root_lba + index / ENTRIES_PER_BLOCK;
+        const uint8_t *entry;
+        fat12_result_t result = window_load(v, lba);
+
+        if (result != FAT12_OK) {
+            return result;
+        }
+        entry = v->window + (index % ENTRIES_PER_BLOCK) * ENTRY_SIZE;
+        if (entry[0] == NAME_END) {
+            return FAT12_OK;
+        }
+        if (entry_is_label(entry)) {
+            copy_label(label, entry);
+            *found = true;
+            return FAT12_OK;
+        }
+    }
+    return FAT12_OK;
+}
+
+/* Serial number, and the label as a fallback, from the extended boot record */
+static fat12_result_t read_boot_label(fat12_volume_t *v, char *label, bool want_label, uint32_t *serial) {
+    fat12_result_t result = window_load(v, 0);
+
+    if (result != FAT12_OK) {
+        return result;
+    }
+    if (v->window[38] != 0x29) {
+        return FAT12_OK;
+    }
+    *serial = get32(v->window + 39);
+    if (want_label && memcmp(v->window + 43, "NO NAME    ", NAME_LENGTH) != 0) {
+        copy_label(label, v->window + 43);
+    }
+    return FAT12_OK;
+}
+
+fat12_result_t fat12_volume_label(fat12_volume_t *volume, char label[FAT12_LABEL_SIZE], uint32_t *serial) {
+    bool found;
+    fat12_result_t result;
+
+    label[0] = '\0';
+    *serial = 0;
+    if (!volume->mounted) {
+        return FAT12_INVALID;
+    }
+
+    result = find_root_label(volume, label, &found);
+    if (result != FAT12_OK) {
+        return result;
+    }
+    return read_boot_label(volume, label, !found, serial);
+}
+
 fat12_time_t fat12_timestamp(unsigned year, unsigned month, unsigned day, unsigned hour, unsigned minute,
                              unsigned second) {
     uint32_t date = ((uint32_t) (year - 1980u) << 9) | ((uint32_t) month << 5) | day;

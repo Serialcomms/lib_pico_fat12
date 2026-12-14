@@ -14,7 +14,7 @@
  *
  * Console keys:
  *
- *   l  list       every file and directory, with sizes
+ *   l  list       DIR /S, as MS-DOS 6 shows it
  *   a  append     a line with the uptime to LOGS/NOTES.TXT
  *   t  type       show LOGS/NOTES.TXT
  *   x  remove     delete LOGS/NOTES.TXT
@@ -221,38 +221,185 @@ static void boot_job(fat12_volume_t *volume) {
 /* Console jobs                                                              */
 /* ------------------------------------------------------------------------- */
 
-static void list_dir(fat12_volume_t *volume, const char *path, int depth) {
+/* The listing is MS-DOS 6 DIR /S: each directory in turn, then totals */
+
+typedef struct {
+    uint32_t files;
+    uint32_t bytes;
+} dir_totals_t;
+
+/* 54645 -> "54,645" */
+static void with_commas(uint32_t value, char *out, size_t size) {
+    char digits[11];
+    int len = snprintf(digits, sizeof digits, "%lu", (unsigned long) value);
+    size_t pos = 0;
+
+    for (int i = 0; i < len && pos + 1 < size; i++) {
+        if (i > 0 && (len - i) % 3 == 0 && pos + 2 < size) {
+            out[pos++] = ',';
+        }
+        out[pos++] = digits[i];
+    }
+    out[pos] = '\0';
+}
+
+/* "12-14-26  12:34p" */
+static void dos_date_time(fat12_time_t stamp, char *out, size_t size) {
+    unsigned date = stamp >> 16;
+    unsigned time = stamp & 0xFFFFu;
+    unsigned hour = time >> 11;
+    unsigned hour12 = hour % 12 == 0 ? 12 : hour % 12;
+    char clock[8];
+
+    snprintf(clock, sizeof clock, "%u:%02u%c", hour12, (time >> 5) & 0x3Fu, hour < 12 ? 'a' : 'p');
+    snprintf(out, size, "%02u-%02u-%02u  %6s", (date >> 5) & 0x0Fu, date & 0x1Fu, ((date >> 9) + 80u) % 100u,
+             clock);
+}
+
+/* "BOOTS.TXT" -> "BOOTS", "TXT" */
+static void split_name(const char *name, char *base, char *ext) {
+    const char *dot = strchr(name, '.');
+    size_t len = dot != NULL ? (size_t) (dot - name) : strlen(name);
+
+    memcpy(base, name, len);
+    base[len] = '\0';
+    strcpy(ext, dot != NULL ? dot + 1 : "");
+}
+
+static void print_dir_line(const char *base, const char *ext, fat12_time_t modified) {
+    char when[20];
+
+    dos_date_time(modified, when, sizeof when);
+    printf("%-8s %-3s <DIR>         %s\r\n", base, ext, when);
+}
+
+static void print_file_line(const char *base, const char *ext, uint32_t size, fat12_time_t modified) {
+    char when[20];
+    char bytes[16];
+
+    dos_date_time(modified, when, sizeof when);
+    with_commas(size, bytes, sizeof bytes);
+    printf("%-8s %-3s %13s %s\r\n", base, ext, bytes, when);
+}
+
+static void print_count(const dir_totals_t *totals) {
+    char bytes[16];
+
+    with_commas(totals->bytes, bytes, sizeof bytes);
+    printf("%9lu file(s) %14s bytes\r\n", (unsigned long) totals->files, bytes);
+}
+
+/* "/LOGS/OLD" -> "A:\LOGS\OLD" */
+static void print_heading(const char *path) {
+    printf("\r\n Directory of A:\\");
+    for (const char *p = *path == '/' ? path + 1 : path; *p != '\0'; p++) {
+        putchar(*p == '/' ? '\\' : *p);
+    }
+    printf("\r\n\r\n");
+}
+
+/* One directory's entries; subdirectories are listed after it */
+static fat12_result_t list_entries(fat12_volume_t *volume, const char *path, dir_totals_t *totals) {
+    fat12_dir_t dir;
+    fat12_info_t info;
+    char base[9];
+    char ext[4];
+    fat12_result_t result = fat12_opendir(volume, &dir, path);
+
+    while (result == FAT12_OK && (result = fat12_readdir(&dir, &info)) == FAT12_OK) {
+        split_name(info.name, base, ext);
+        if (info.directory) {
+            print_dir_line(base, ext, info.modified);
+        } else {
+            print_file_line(base, ext, info.size, info.modified);
+            totals->files++;
+            totals->bytes += info.size;
+        }
+    }
+    return result == FAT12_END ? FAT12_OK : result;
+}
+
+static void list_tree(fat12_volume_t *volume, const char *path, fat12_time_t modified, int depth,
+                      dir_totals_t *all, uint32_t *listed);
+
+static void list_subdirectories(fat12_volume_t *volume, const char *path, int depth, dir_totals_t *all,
+                                uint32_t *listed) {
     fat12_dir_t dir;
     fat12_info_t info;
     char child[64];
-    fat12_result_t result = fat12_opendir(volume, &dir, path);
 
-    if (result != FAT12_OK) {
-        report(path, result);
+    if (depth >= LIST_DEPTH_MAX || fat12_opendir(volume, &dir, path) != FAT12_OK) {
         return;
     }
-
-    while ((result = fat12_readdir(&dir, &info)) == FAT12_OK) {
-        printf("%*s%-12s", depth * 2 + 2, "", info.name);
+    while (fat12_readdir(&dir, &info) == FAT12_OK) {
         if (info.directory) {
-            printf("  <DIR>\r\n");
             snprintf(child, sizeof child, "%s/%s", path, info.name);
-            if (depth < LIST_DEPTH_MAX) {
-                list_dir(volume, child, depth + 1);
-            }
-        } else {
-            printf("  %7lu\r\n", (unsigned long) info.size);
+            list_tree(volume, child, info.modified, depth + 1, all, listed);
         }
     }
+}
 
-    if (result != FAT12_END) {
+static void list_tree(fat12_volume_t *volume, const char *path, fat12_time_t modified, int depth,
+                      dir_totals_t *all, uint32_t *listed) {
+    dir_totals_t here = { 0, 0 };
+    fat12_result_t result;
+
+    print_heading(path);
+    if (depth > 0) {
+        print_dir_line(".", "", modified);
+        print_dir_line("..", "", modified);
+    }
+    result = list_entries(volume, path, &here);
+    if (result != FAT12_OK) {
         report(path, result);
+    }
+    print_count(&here);
+
+    all->files += here.files;
+    all->bytes += here.bytes;
+    (*listed)++;
+    list_subdirectories(volume, path, depth, all, listed);
+}
+
+static void print_volume(fat12_volume_t *volume) {
+    char label[FAT12_LABEL_SIZE];
+    uint32_t serial;
+
+    fat12_volume_label(volume, label, &serial);
+    if (label[0] != '\0') {
+        printf(" Volume in drive A is %s\r\n", label);
+    } else {
+        printf(" Volume in drive A has no label\r\n");
+    }
+    if (serial != 0) {
+        printf(" Volume Serial Number is %04lX-%04lX\r\n", (unsigned long) (serial >> 16),
+               (unsigned long) (serial & 0xFFFFu));
+    }
+}
+
+static void print_free(fat12_volume_t *volume) {
+    uint32_t free_bytes;
+    char bytes[16];
+
+    if (fat12_free_bytes(volume, &free_bytes) == FAT12_OK) {
+        with_commas(free_bytes, bytes, sizeof bytes);
+        printf("%32s bytes free\r\n", bytes);
     }
 }
 
 static void list_job(fat12_volume_t *volume) {
-    printf("\r\n/\r\n");
-    list_dir(volume, "", 0);
+    dir_totals_t all = { 0, 0 };
+    uint32_t listed = 0;
+
+    printf("\r\nA:\\>DIR /S\r\n\r\n");
+    print_volume(volume);
+    list_tree(volume, "", 0, 0, &all, &listed);
+
+    if (listed > 1) {
+        printf("\r\nTotal files listed:\r\n");
+        print_count(&all);
+    }
+    print_free(volume);
 }
 
 static void append_job(fat12_volume_t *volume) {

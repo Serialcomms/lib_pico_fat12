@@ -10,7 +10,7 @@ so that a Pico can write files on the disk it shows a USB host.
   entries are skipped in listings and removed with the file.
 * Subdirectories: `mkdir`, `rmdir`, listing, paths with `/`.
 * Open, read, write, seek, append, truncate, remove, rename (a file may move
-  between directories), stat, free space.
+  between directories), stat, free space, volume label and serial number.
 * No allocation. One 512-byte block buffer per volume, shared by every open
   file and directory: a volume is about 580 bytes, a file 32.
 * About 5 KB of code (5.1 KB on Cortex-M0+, 5.0 KB on Cortex-M33).
@@ -108,7 +108,8 @@ second)`; with NULL they are 1 January 1980.
 
 `examples/flash_files`: the board is a USB disk and a serial port. Each
 boot it counts itself in `BOOTS.TXT` and logs a line in `LOGS/BOOT.LOG`;
-from the console it lists, appends, shows and removes files, puts the
+from the console it lists the disk the way MS-DOS 6 `DIR /S` does,
+appends, shows and removes files, puts the
 disk back after the host ejected it, and toggles the host's write
 protection. The console prints a line when the host ejects the disk. The LED shows what the device sees of the host:
 on when configured, a slow blink while the bus is suspended, a fast blink
