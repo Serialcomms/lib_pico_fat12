@@ -19,6 +19,7 @@
  *   t  type       show LOGS/NOTES.TXT
  *   x  remove     delete LOGS/NOTES.TXT
  *   f  free       free space
+ *   i  insert     give the disk back after the host ejected it
  *   w  protect    write-protect the disk for the host, or allow writes
  *   R  reboot     orderly: the disk is written back first
  *   B  BOOTSEL    reboot into the USB bootloader
@@ -302,6 +303,22 @@ static void free_job(fat12_volume_t *volume) {
     }
 }
 
+/* After a desktop eject the device stays on the bus, so this console is
+ * still here to put the disk back; the host is told the medium changed */
+static void insert_again(void) {
+    usb_msc_medium_t medium;
+
+    if (usb_msc_present(&msc)) {
+        printf("\r\nthe disk is already in\r\n");
+        return;
+    }
+
+    usb_msc_flash_medium(&disk, &medium);
+    medium.read_only = usb_msc_read_only(&msc);
+    usb_msc_insert(&msc, &medium);
+    printf("\r\ndisk inserted: the host is told the medium changed\r\n");
+}
+
 static void toggle_write_protect(void) {
     bool protect = !usb_msc_read_only(&msc);
 
@@ -317,8 +334,8 @@ static void reboot(bool to_bootsel) {
 }
 
 static void print_help(void) {
-    printf("\r\n[l] list  [a] append  [t] type  [x] remove  [f] free  [w] write protect  [R] reboot  "
-           "[B] BOOTSEL  [h] help\r\n");
+    printf("\r\n[l] list  [a] append  [t] type  [x] remove  [f] free  [i] insert  [w] write protect  "
+           "[R] reboot  [B] BOOTSEL  [h] help\r\n");
 }
 
 static void print_banner(void) {
@@ -334,6 +351,7 @@ static void handle_key(int key) {
         case 't': with_disk(type_job); break;
         case 'x': with_disk(remove_job); break;
         case 'f': with_disk(free_job); break;
+        case 'i': insert_again(); break;
         case 'w': toggle_write_protect(); break;
         case 'R': reboot(false); break;
         case 'B': reboot(true); break;
