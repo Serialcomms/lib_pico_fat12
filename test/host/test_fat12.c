@@ -418,7 +418,7 @@ TEST(test_writes_on_the_usb_flash_disk_format) {
         CHECK(load_image("pico_usb.img"));
         CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
         CHECK_RESULT(fat12_volume_label(&volume, label, &serial), FAT12_OK);
-        CHECK(strcmp(label, "RP2350") == 0);
+        CHECK(strcmp(label, "RP2350-DISK") == 0);
         CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
         ram_device_free(&ram);
     }
