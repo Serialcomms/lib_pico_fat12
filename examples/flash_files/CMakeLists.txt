@@ -33,13 +33,13 @@ project(flash_files C CXX ASM)
 
 pico_sdk_init()
 
-# lib_pico_usb_Preview (the 7_msc branch or later), cloned beside this
+# lib_pico_usb_Preview (main, with the flash disk), cloned beside this
 # repository unless given
 set(LIB_PICO_USB_PATH "${CMAKE_CURRENT_LIST_DIR}/../../../lib_pico_usb_Preview"
     CACHE PATH "lib_pico_usb_Preview checkout")
 
 if (NOT EXISTS "${LIB_PICO_USB_PATH}/lib_pico_usb/msc/usb_msc_flash.c")
-    message(FATAL_ERROR "flash_files needs lib_pico_usb_Preview with the flash disk (branch 7_msc or later): "
+    message(FATAL_ERROR "flash_files needs lib_pico_usb_Preview with the flash disk (main): "
                         "-DLIB_PICO_USB_PATH=path/to/lib_pico_usb_Preview")
 endif()
 
