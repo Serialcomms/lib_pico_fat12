@@ -109,7 +109,9 @@ second)`; with NULL they are 1 January 1980.
 `examples/flash_files`: the board is a USB disk and a serial port. Each
 boot it counts itself in `BOOTS.TXT` and logs a line in `LOGS/BOOT.LOG`;
 from the console it lists, appends, shows and removes files, and toggles
-the host's write protection. It needs lib_pico_usb_Preview, branch `7_msc`
+the host's write protection. The LED shows what the device sees of the host:
+on when configured, a slow blink while the bus is suspended, a fast blink
+while not configured. It needs lib_pico_usb_Preview, branch `7_msc`
 or later, cloned beside this repository or given with
 `-DLIB_PICO_USB_PATH=...`:
 

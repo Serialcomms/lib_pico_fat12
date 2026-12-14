@@ -24,6 +24,13 @@
  *   B  BOOTSEL    reboot into the USB bootloader
  *   h  help
  *
+ * LED: what the device sees of the host
+ *
+ *   on           configured: the host has the device
+ *   slow blink   suspended: the bus is quiet (port disabled, or host asleep)
+ *   fast blink   powered, not configured: enumerating, or off the bus
+ *   off          no power
+ *
  * Timestamps: there is no clock, so files are stamped with the build time
  * plus the uptime.
  *
@@ -55,6 +62,8 @@
 #endif
 
 #define NOTES_PATH      "LOGS/NOTES.TXT"
+#define SLOW_BLINK_MS   500             /* half period: 1 Hz */
+#define FAST_BLINK_MS   100             /* half period: 5 Hz */
 #define LIST_DEPTH_MAX  4
 
 static usb_cdc_t serial;
@@ -64,6 +73,44 @@ static bool port_open;
 
 static uint32_t now_s(void) {
     return to_ms_since_boot(get_absolute_time()) / 1000u;
+}
+
+/* ------------------------------------------------------------------------- */
+/* LED: the device's view of the host                                        */
+/* ------------------------------------------------------------------------- */
+
+static void led_write(bool on) {
+#if defined(PICO_DEFAULT_LED_PIN)
+#if defined(PICO_DEFAULT_LED_PIN_INVERTED) && PICO_DEFAULT_LED_PIN_INVERTED
+    gpio_put(PICO_DEFAULT_LED_PIN, !on);
+#else
+    gpio_put(PICO_DEFAULT_LED_PIN, on);
+#endif
+#else
+    (void) on;
+#endif
+}
+
+static void led_init(void) {
+#if defined(PICO_DEFAULT_LED_PIN)
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+#endif
+    led_write(false);
+}
+
+static bool blink(uint32_t half_period_ms) {
+    return (to_ms_since_boot(get_absolute_time()) / half_period_ms) % 2u == 0;
+}
+
+static void led_update(void) {
+    if (usb_device_is_suspended()) {
+        led_write(blink(SLOW_BLINK_MS));
+    } else if (usb_device_is_configured()) {
+        led_write(true);
+    } else {
+        led_write(blink(FAST_BLINK_MS));
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -347,6 +394,7 @@ int main(void) {
         .max_power_ma = 100,
     };
 
+    led_init();
     usb_cdc_init(&serial, NULL);
     usb_cdc_stdio_init(&serial);
     storage_start();
@@ -357,5 +405,6 @@ int main(void) {
 
     while (true) {
         console_poll();
+        led_update();
     }
 }
