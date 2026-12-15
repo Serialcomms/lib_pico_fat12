@@ -608,6 +608,63 @@ TEST(test_write_failures) {
     ram_device_free(&base);
 }
 
+/* Fill the data blocks from first onwards with bytes that read as
+ * directory entries */
+static void fill_blocks_with_entries(uint32_t first) {
+    memset(ram.bytes + first * FAT12_BLOCK_SIZE, 'A', (ram.block_count - first) * FAT12_BLOCK_SIZE);
+}
+
+/* Growing a subdirectory: a write failing at any point - a power cut -
+ * never leaves the directory pointing at a cluster that was not cleared,
+ * which would list whatever the cluster held before as files */
+TEST(test_directory_growth_survives_write_failure) {
+    ram_device_t base;
+    char path[32];
+    int entries_per_cluster;
+    uint32_t after_grow;
+    int failures_seen = 0;
+
+    CHECK(load_image("fat12_512k.img"));
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_mkdir(&volume, "GROW"), FAT12_OK);         /* cluster 2, the first */
+    entries_per_cluster = (int) (volume.blocks_per_cluster * FAT12_BLOCK_SIZE / 32u);
+    after_grow = volume.data_lba + volume.blocks_per_cluster;
+    for (int i = 0; i < entries_per_cluster - 2; i++) {
+        snprintf(path, sizeof path, "GROW/F%03d.TXT", i);
+        CHECK_RESULT(create_file(path, NULL, 0), FAT12_OK);
+    }
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    fill_blocks_with_entries(after_grow);
+    base = ram;
+
+    for (int32_t fail_at = 0; fail_at < 20; fail_at++) {
+        fat12_result_t result;
+        int listed_count;
+
+        ram_device_copy(&ram, &base);
+        device = ram_device(&ram);
+        CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+        ram.writes_before_failure = fail_at;
+
+        result = create_file("GROW/ONEMORE.TXT", NULL, 0);
+        ram.writes_before_failure = -1;
+        CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+        listed_count = count_entries("GROW");
+        ram_device_free(&ram);
+
+        if (result == FAT12_OK) {
+            CHECK(listed_count == entries_per_cluster - 1);
+            break;
+        }
+        CHECK_RESULT(result, FAT12_IO_ERROR);
+        CHECK(listed_count == entries_per_cluster - 2);
+        failures_seen++;
+    }
+
+    CHECK(failures_seen > 0);
+    ram_device_free(&base);
+}
+
 /* A cluster chain that loops: reads stop, removal ends */
 TEST(test_corrupt_chain_does_not_hang) {
     fat12_file_t file;
@@ -660,6 +717,7 @@ int main(int argc, char **argv) {
     run_test_disk_full();
     run_test_root_directory_full();
     run_test_write_failures();
+    run_test_directory_growth_survives_write_failure();
     run_test_corrupt_chain_does_not_hang();
     run_test_timestamp();
 
