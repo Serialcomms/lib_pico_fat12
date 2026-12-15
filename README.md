@@ -66,6 +66,12 @@ launched by the application must call `flash_safe_execute_core_init()`.
 With write protection on (`usb_msc_set_read_only()`), the host can only
 read; the Pico still writes through this library.
 
+The flash disk writes back a whole 4 KB sector (8 blocks) at a time: erase,
+then program. A power cut in between loses all 8 blocks, whichever files
+they belong to. The first sector holds the boot block and the start of
+both FATs, so losing it can leave the disk unreadable until it is
+reformatted. Keep files that must survive elsewhere, or keep a copy.
+
 ## Other block devices
 
 ```c
@@ -73,11 +79,14 @@ static bool my_read(void *context, uint32_t lba, uint8_t *buf);          /* 512 
 static bool my_write(void *context, uint32_t lba, const uint8_t *data);
 static bool my_sync(void *context);                                      /* may be NULL */
 
-fat12_device_t device = { my_read, my_write, my_sync, &my_card };
+fat12_device_t device = { my_read, my_write, my_sync, &my_card, MY_CARD_BLOCKS };
 fat12_volume_t volume;
 
 fat12_mount(&volume, &device, NULL);
 ```
+
+The last field is the device's size in blocks: a boot block claiming
+more is refused with `FAT12_NOT_FAT12`. 0 skips the check.
 
 The volume must already be formatted FAT12: lib_pico_usb's flash disk
 formats itself when blank, and `mkfs.fat -F 12` makes one on a PC.
@@ -97,10 +106,13 @@ second)`; with NULL they are 1 January 1980.
   Subdirectories grow.
 * `fat12_seek()` goes no further than the end of the file.
 * A directory may be renamed in place but not moved; a file may be moved.
-* Writes are ordered so that a power cut leaves something `fsck` can mend
-  rather than two files sharing clusters: an entry goes before its
-  clusters are freed, and a directory's cluster is ready before the entry
-  that points to it.
+* Writes are ordered so that a power cut leaves something `fsck` can mend:
+  an entry goes before its clusters are freed, and a directory's cluster
+  is ready before the entry that points to it.
+* Moving a file to another directory writes the new entry before
+  removing the old one. A power cut in between leaves two entries sharing
+  one chain, which `fsck` reports as cross-linked; the other order could
+  lose the file.
 * A damaged chain (one that loops or leaves the disk) gives
   `FAT12_CORRUPT` rather than a hang.
 
