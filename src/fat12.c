@@ -1262,6 +1262,9 @@ fat12_result_t fat12_rename(fat12_volume_t *volume, const char *from, const char
     if (result != FAT12_OK) {
         return result;
     }
+    if (source.name[0] == '.') {
+        return FAT12_INVALID;               /* "." and ".." belong to the directory */
+    }
 
     entry = entry_at(volume, found.ref);
     if (entry == NULL) {
