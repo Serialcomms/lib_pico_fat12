@@ -48,9 +48,24 @@ add_executable(flash_files main.c)
 pico_set_program_name(flash_files "flash_files")
 pico_set_program_version(flash_files "0.1")
 
-# The console is the CDC port, through lib_pico_usb's stdio binding
-pico_enable_stdio_uart(flash_files 0)
+# The console: a CDC serial port beside the disk, through lib_pico_usb's
+# stdio binding, or the SDK's UART stdio (the board's default UART), with
+# the device then the disk alone. The UART build has its own product id:
+# a different set of interfaces under one id confuses Windows' cache.
+set(CONSOLE "usb" CACHE STRING "Console: usb (CDC serial port) or uart (default UART)")
+set_property(CACHE CONSOLE PROPERTY STRINGS usb uart)
 pico_enable_stdio_usb(flash_files 0)
+if (CONSOLE STREQUAL "uart")
+    pico_enable_stdio_uart(flash_files 1)
+    set(CONSOLE_UART 1)
+    set(PRODUCT_ID 0x0018)
+elseif (CONSOLE STREQUAL "usb")
+    pico_enable_stdio_uart(flash_files 0)
+    set(CONSOLE_UART 0)
+    set(PRODUCT_ID 0x0016)
+else()
+    message(FATAL_ERROR "CONSOLE must be usb or uart, not '${CONSOLE}'")
+endif()
 
 # lib_pico_usb first: lib_pico_fat12 offers its USB adapter only if the
 # flash disk target exists
@@ -60,16 +75,20 @@ add_subdirectory(../.. lib_pico_fat12)
 target_link_libraries(flash_files
     pico_stdlib
     pico_unique_id
-    pico_usb_cdc
     pico_fat12_usb_msc
 )
+if (NOT CONSOLE_UART)
+    target_link_libraries(flash_files pico_usb_cdc)
+endif()
 
 # bcdDevice. Bump it to get past a failure Windows has cached for these IDs.
 set(DEVICE_VERSION "0x0100" CACHE STRING "USB bcdDevice; bump to get past a cached Windows failure")
 
-# Two class instances: CDC and MSC
+# Two class instances at most: CDC and MSC
 target_compile_definitions(flash_files PRIVATE
     DEVICE_VERSION=${DEVICE_VERSION}
+    PRODUCT_ID=${PRODUCT_ID}
+    CONSOLE_UART=${CONSOLE_UART}
     PICO_USB_MAX_CLASS_INSTANCES=2
 )
 

@@ -125,8 +125,10 @@ appends, shows and removes files, puts the disk back after the host
 ejected it, and toggles the host's write protection. The console prints a
 line when the host ejects the disk. The LED shows what the device sees of
 the host: on when configured, a slow blink while the bus is suspended, a
-fast blink while not configured. It needs lib_pico_usb_Preview (main),
-cloned beside this repository or given with
+fast blink while not configured. `-DCONSOLE=uart` moves the console to
+the board's default UART (GP0 TX, GP1 RX on most boards); the device is
+then the disk alone, with product id 0x0018. It needs lib_pico_usb_Preview
+(main), cloned beside this repository or given with
 `-DLIB_PICO_USB_PATH=...`:
 
 ```sh

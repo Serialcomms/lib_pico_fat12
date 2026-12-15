@@ -6,7 +6,8 @@
  * flash_files: the Pico writing files on its own USB flash disk.
  *
  * The board is a USB disk (lib_pico_usb's flash disk, 512 KB, FAT12) and a
- * serial port. Each boot it counts itself in BOOTS.TXT and logs a line in
+ * serial port: a CDC port beside the disk, or with -DCONSOLE=uart the
+ * board's default UART, the device then being the disk alone. Each boot it counts itself in BOOTS.TXT and logs a line in
  * LOGS/BOOT.LOG; from the serial console it can list, write, show and
  * remove files. Each time, the disk is ejected from the host while the
  * Pico works on it and given back afterwards, so the host sees the medium
@@ -49,7 +50,11 @@
 #include "pico/unique_id.h"
 
 #include "pico_usb/usb_device.h"
+#if CONSOLE_UART
+#include "hardware/uart.h"
+#else
 #include "pico_usb/usb_cdc.h"
+#endif
 #include "pico_usb/usb_msc.h"
 #include "pico_usb/usb_msc_flash.h"
 #include "fat12/fat12_usb_msc.h"
@@ -67,11 +72,60 @@
 #define FAST_BLINK_MS   100             /* half period: 5 Hz */
 #define LIST_DEPTH_MAX  4
 
-static usb_cdc_t serial;
 static usb_msc_t msc;
 static usb_msc_flash_t disk;
 static bool port_open;
 static bool host_ejected;           /* last seen, for the console notice */
+
+/* ------------------------------------------------------------------------- */
+/* Console: the CDC port, or the default UART                                */
+/* ------------------------------------------------------------------------- */
+
+#if CONSOLE_UART
+
+static void console_init(void) {
+    stdio_uart_init();
+}
+
+/* A UART has no notion of a terminal attached: the banner comes once */
+static bool console_connected(void) {
+    return true;
+}
+
+static int console_read_char(void) {
+    int c = getchar_timeout_us(0);
+
+    return c == PICO_ERROR_TIMEOUT ? -1 : c;
+}
+
+static void console_flush(void) {
+    stdio_flush();
+    uart_tx_wait_blocking(uart_default);
+}
+
+#else
+
+static usb_cdc_t serial;
+
+/* Registered before usb_device_init(): CDC first, then the disk */
+static void console_init(void) {
+    usb_cdc_init(&serial, NULL);
+    usb_cdc_stdio_init(&serial);
+}
+
+static bool console_connected(void) {
+    return usb_cdc_connected(&serial);
+}
+
+static int console_read_char(void) {
+    return usb_cdc_read_char(&serial);
+}
+
+static void console_flush(void) {
+    usb_cdc_write_flush(&serial, 100);
+}
+
+#endif
 
 static uint32_t now_s(void) {
     return to_ms_since_boot(get_absolute_time()) / 1000u;
@@ -363,17 +417,17 @@ static void list_tree(fat12_volume_t *volume, const char *path, fat12_time_t mod
 
 static void print_volume(fat12_volume_t *volume) {
     char label[FAT12_LABEL_SIZE];
-    uint32_t serial;
+    uint32_t volume_serial;
 
-    fat12_volume_label(volume, label, &serial);
+    fat12_volume_label(volume, label, &volume_serial);
     if (label[0] != '\0') {
         printf(" Volume in drive A is %s\r\n", label);
     } else {
         printf(" Volume in drive A has no label\r\n");
     }
-    if (serial != 0) {
-        printf(" Volume Serial Number is %04lX-%04lX\r\n", (unsigned long) (serial >> 16),
-               (unsigned long) (serial & 0xFFFFu));
+    if (volume_serial != 0) {
+        printf(" Volume Serial Number is %04lX-%04lX\r\n", (unsigned long) (volume_serial >> 16),
+               (unsigned long) (volume_serial & 0xFFFFu));
     }
 }
 
@@ -477,7 +531,7 @@ static void toggle_write_protect(void) {
 
 static void reboot(bool to_bootsel) {
     printf("\r\n%s\r\n", to_bootsel ? "rebooting to BOOTSEL" : "rebooting");
-    usb_cdc_write_flush(&serial, 100);
+    console_flush();
     usb_msc_sync(&msc);
     usb_device_reboot(to_bootsel);
 }
@@ -527,7 +581,7 @@ static void report_host_eject(void) {
 }
 
 static void console_poll(void) {
-    bool open = usb_cdc_connected(&serial);
+    bool open = console_connected();
     int key;
 
     if (open && !port_open) {
@@ -535,7 +589,7 @@ static void console_poll(void) {
     }
     port_open = open;
 
-    while ((key = usb_cdc_read_char(&serial)) >= 0) {
+    while ((key = console_read_char()) >= 0) {
         handle_key(key);
     }
     report_host_eject();
@@ -572,7 +626,7 @@ static void storage_start(void) {
 int main(void) {
     static const usb_device_config_t device_config = {
         .vendor_id = 0x2E8A,                /* Raspberry Pi */
-        .product_id = 0x0016,
+        .product_id = PRODUCT_ID,           /* 0x0016, or 0x0018 with the UART console */
         .device_version = DEVICE_VERSION,
         .manufacturer = "Serialcomms",
         .product = "Pico flash files",
@@ -580,8 +634,7 @@ int main(void) {
     };
 
     led_init();
-    usb_cdc_init(&serial, NULL);
-    usb_cdc_stdio_init(&serial);
+    console_init();
     storage_start();
 
     /* Before USB is up the host has nothing to lose */
