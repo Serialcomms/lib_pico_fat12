@@ -60,12 +60,15 @@ typedef enum {
     FAT12_CORRUPT,              /* a cluster chain leaves the disk or loops */
 } fat12_result_t;
 
-/* The block device: 512-byte blocks numbered from 0. sync() may be NULL. */
+/* The block device: 512-byte blocks numbered from 0. sync() may be NULL.
+ * block_count is the device's size; fat12_mount() refuses a file system
+ * larger than it. 0 means unknown, and the size is not checked. */
 typedef struct {
     bool (*read)(void *context, uint32_t lba, uint8_t *buf);
     bool (*write)(void *context, uint32_t lba, const uint8_t *data);
     bool (*sync)(void *context);
     void *context;
+    uint32_t block_count;
 } fat12_device_t;
 
 /* Open flags */

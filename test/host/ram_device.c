@@ -113,6 +113,7 @@ fat12_device_t ram_device(ram_device_t *ram) {
         .write = ram_write,
         .sync = ram_sync,
         .context = ram,
+        .block_count = ram->block_count,
     };
 
     return device;

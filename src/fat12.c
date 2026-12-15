@@ -796,6 +796,11 @@ static fat12_result_t read_geometry(fat12_volume_t *v, const uint8_t *boot) {
     return FAT12_OK;
 }
 
+/* A boot block claiming more blocks than the device has is not trusted */
+static bool fits_device(const fat12_volume_t *v) {
+    return v->device.block_count == 0 || v->block_count <= v->device.block_count;
+}
+
 fat12_result_t fat12_mount(fat12_volume_t *volume, const fat12_device_t *device, fat12_clock_t clock) {
     fat12_result_t result;
 
@@ -811,6 +816,9 @@ fat12_result_t fat12_mount(fat12_volume_t *volume, const fat12_device_t *device,
     result = read_geometry(volume, volume->window);
     if (result != FAT12_OK) {
         return result;
+    }
+    if (!fits_device(volume)) {
+        return FAT12_NOT_FAT12;
     }
 
     volume->window_lba = 0;

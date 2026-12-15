@@ -33,6 +33,7 @@ fat12_device_t fat12_usb_msc_device(usb_msc_flash_t *disk) {
         .write = disk_write,
         .sync = disk_sync,
         .context = disk,
+        .block_count = usb_msc_flash_size(disk) / FAT12_BLOCK_SIZE,
     };
 
     return device;

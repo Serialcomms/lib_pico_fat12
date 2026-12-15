@@ -257,6 +257,26 @@ TEST(test_refuses_what_is_not_fat12) {
     CHECK_RESULT(fat12_open(&volume, &(fat12_file_t) { 0 }, "A.TXT", FAT12_READ), FAT12_INVALID);
 }
 
+TEST(test_refuses_a_file_system_larger_than_the_device) {
+    CHECK(load_image("fat12_512k.img"));
+
+    /* the boot block says 1024 blocks: one block short of that is refused */
+    device.block_count = 1023;
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_NOT_FAT12);
+
+    /* exactly the device's size, a larger device, and an unknown size mount */
+    device.block_count = 1024;
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    device.block_count = 4096;
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    device.block_count = 0;
+    CHECK_RESULT(fat12_mount(&volume, &device, NULL), FAT12_OK);
+    CHECK_RESULT(fat12_unmount(&volume), FAT12_OK);
+    ram_device_free(&ram);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Writing, checked by fsck.fat and mtools in run.sh                         */
 /* ------------------------------------------------------------------------- */
@@ -714,6 +734,7 @@ int main(int argc, char **argv) {
     run_test_mounts_fat12_images();
     run_test_reads_the_volume_label();
     run_test_refuses_what_is_not_fat12();
+    run_test_refuses_a_file_system_larger_than_the_device();
     run_test_writes_files_fsck_and_mtools_accept();
     run_test_writes_on_the_usb_flash_disk_format();
     run_test_reads_files_the_host_wrote();
