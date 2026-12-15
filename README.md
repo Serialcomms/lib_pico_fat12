@@ -41,7 +41,7 @@ if (fat12_usb_msc_mount(&fs, &msc, &disk, NULL) == FAT12_OK) {
 ```
 
 `msc` and `disk` are lib_pico_usb's `usb_msc_t` and `usb_msc_flash_t`
-(its USING.md, section 14). Every call returns a `fat12_result_t`;
+(its USING.md, section 14). Calls that can fail return a `fat12_result_t`;
 `fat12_result_string()` turns one into text.
 
 ## Sharing the disk with the USB host
