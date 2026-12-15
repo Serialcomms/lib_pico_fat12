@@ -497,6 +497,10 @@ TEST(test_errors) {
     CHECK_RESULT(fat12_remove(&volume, "D"), FAT12_IS_A_DIRECTORY);
     CHECK_RESULT(fat12_rmdir(&volume, "A.TXT"), FAT12_NOT_A_DIRECTORY);
     CHECK_RESULT(fat12_rename(&volume, "A.TXT", "D"), FAT12_EXISTS);
+    CHECK_RESULT(fat12_rename(&volume, "D/.", "D/X"), FAT12_INVALID);
+    CHECK_RESULT(fat12_rename(&volume, "D/..", "D/Y"), FAT12_INVALID);
+    CHECK_RESULT(fat12_stat(&volume, "D/.", &(fat12_info_t) { 0 }), FAT12_OK);
+    CHECK_RESULT(fat12_stat(&volume, "D/..", &(fat12_info_t) { 0 }), FAT12_OK);
     CHECK_RESULT(fat12_opendir(&volume, &(fat12_dir_t) { 0 }, "A.TXT"), FAT12_NOT_A_DIRECTORY);
 
     CHECK_RESULT(fat12_open(&volume, &file, "A.TXT", FAT12_READ), FAT12_OK);
