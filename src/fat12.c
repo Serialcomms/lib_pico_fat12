@@ -17,8 +17,8 @@
  *
  * Order of writes, so that a power cut leaves something fsck can mend
  * rather than two files sharing clusters: an entry is removed before its
- * clusters are freed, and a directory's cluster is prepared before the
- * entry that points to it.
+ * clusters are freed, and a directory's cluster is cleared before the
+ * entry or the FAT chain that points to it.
  */
 
 #include <string.h>
@@ -473,6 +473,27 @@ static fat12_result_t dir_find(fat12_volume_t *v, uint16_t dir_cluster, const ui
     }
 }
 
+/* A new cluster on the end of a subdirectory. It is cleared before the
+ * chain points at it, so a power cut in between leaves a lost cluster
+ * rather than a directory listing whatever the cluster held before. */
+static fat12_result_t dir_grow(fat12_volume_t *v, uint16_t last, uint16_t *cluster) {
+    fat12_result_t result;
+
+    *cluster = 0;
+    result = allocate_cluster(v, 0, cluster);
+
+    if (result == FAT12_OK) {
+        result = zero_cluster(v, *cluster);
+    }
+    if (result == FAT12_OK) {
+        return fat_set(v, last, *cluster);
+    }
+    if (result != FAT12_DISK_FULL) {
+        free_chain(v, *cluster);
+    }
+    return result;
+}
+
 /* A free slot: deleted or never used. A full subdirectory grows by a
  * cluster; the root directory is a fixed size. */
 static fat12_result_t dir_free_slot(fat12_volume_t *v, uint16_t dir_cluster, entry_ref_t *slot) {
@@ -495,10 +516,7 @@ static fat12_result_t dir_free_slot(fat12_volume_t *v, uint16_t dir_cluster, ent
         }
 
         if (beyond) {
-            result = allocate_cluster(v, dir.cluster, &cluster);
-            if (result == FAT12_OK) {
-                result = zero_cluster(v, cluster);
-            }
+            result = dir_grow(v, dir.cluster, &cluster);
             slot->lba = cluster_lba(v, cluster);
             slot->offset = 0;
             return result;
