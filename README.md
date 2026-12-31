@@ -124,9 +124,14 @@ Differences from POSIX that remain:
 The `EBUSY` checks cover descriptors of this interface only. A file opened
 with `fat12_open()` directly is not seen: do not mix the two on one file.
 
-`FAT12_POSIX_MULTICORE=1` lets both cores make these calls. `fat12_*()`
-calls made directly are not covered. A newlib `FILE` is not locked: keep
-each stream to one core.
+`FAT12_POSIX_MULTICORE=1` lets both cores make the descriptor, name and
+directory calls. Two cores may write one descriptor; each `write()` lands
+whole.
+
+* `fat12_*()` calls made directly are not covered.
+* newlib's stdio has no lock in an SDK build. Never call `fopen()` or
+  `fclose()` on both cores at once, and keep each `FILE` to one core.
+* `errno` is shared by the cores.
 
 ## Sharing the disk with the USB host
 
