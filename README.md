@@ -28,7 +28,7 @@ target_link_libraries(my_app pico_fat12_usb_msc)     # or pico_fat12 on a device
 ```
 
 ```c
-#include "fat12/fat12_usb_msc.h"
+#include "fat12_usb_msc.h"
 
 fat12_usb_msc_t fs;
 fat12_file_t file;
@@ -54,7 +54,7 @@ target_link_libraries(my_app pico_fat12_usb_msc pico_fat12_posix)
 ```
 
 ```c
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 
 fat12_usb_msc_mount(&fs, &msc, &disk, NULL);    /* or fat12_mount() */
 fat12_posix_attach(&fs.volume);

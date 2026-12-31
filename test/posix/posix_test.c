@@ -24,7 +24,7 @@
 #include <unistd.h>
 
 #include "dirent.h"
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 #include "posix_stdio.h"
 #include "ram_device.h"
 

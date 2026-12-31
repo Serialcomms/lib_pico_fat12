@@ -35,7 +35,7 @@
 #ifndef FAT12_POSIX_H
 #define FAT12_POSIX_H
 
-#include "fat12/fat12.h"
+#include "fat12.h"
 
 #ifdef __cplusplus
 extern "C" {

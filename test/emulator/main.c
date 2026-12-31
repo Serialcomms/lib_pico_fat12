@@ -22,7 +22,7 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 
 #define DISK_BLOCKS     256u            /* 128 KB */
 #define CORE_LINES      300u

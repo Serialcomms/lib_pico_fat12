@@ -15,7 +15,7 @@
 #include <stdbool.h>
 #include <sys/stat.h>
 
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 
 #define STDIO_FD_COUNT 3
 

@@ -34,7 +34,7 @@
 #ifndef FAT12_USB_MSC_H
 #define FAT12_USB_MSC_H
 
-#include "fat12/fat12.h"
+#include "fat12.h"
 #include "pico_usb/usb_msc.h"
 #include "pico_usb/usb_msc_flash.h"
 

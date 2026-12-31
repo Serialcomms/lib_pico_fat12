@@ -21,8 +21,8 @@
 #include "pico_usb/usb_msc.h"
 #include "pico_usb/usb_msc_flash.h"
 
-#include "fat12/fat12_usb_msc.h"
-#include "fat12/fat12_posix.h"
+#include "fat12_usb_msc.h"
+#include "fat12_posix.h"
 
 static usb_msc_t msc;
 static usb_msc_flash_t disk;

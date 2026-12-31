@@ -24,7 +24,7 @@
 
 #include "pico_usb/usb_device.h"
 #include "pico_usb/usb_std.h"
-#include "fat12/fat12_usb_msc.h"
+#include "fat12_usb_msc.h"
 
 static int checks_run;
 static int checks_failed;
