@@ -83,8 +83,9 @@ bool fat12_posix_attach(fat12_volume_t *volume);
 /*! \brief Take the volume away again, before fat12_unmount()
  *  \ingroup pico_fat12_posix
  *
- * Files still open are closed. A DIR still open must not be used again,
- * except to closedir() it.
+ * Files still open are closed, and their descriptor numbers are given out
+ * again after the next attach: fclose() every FILE first. A DIR still
+ * open gives EBADF until it is closed with closedir().
  *
  * \return false if closing a file failed; the volume is detached all the same
  */

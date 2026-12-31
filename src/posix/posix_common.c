@@ -7,7 +7,9 @@
  */
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/types.h>
 
 #include "posix_internal.h"
 
@@ -36,6 +38,7 @@ bool fat12_posix_detach(void) {
     bool closed;
     posix_lock();
     closed = posix_close_all_files();
+    posix_end_all_listings();
     attached_volume = NULL;
     posix_unlock();
     return closed;
@@ -115,7 +118,15 @@ static mode_t stat_mode(const fat12_info_t *info) {
     return mode;
 }
 
-void posix_fill_stat(struct stat *st, const fat12_info_t *info) {
+static bool fits_off_t(uint32_t size) {
+    return sizeof(off_t) > sizeof(uint32_t) || size <= INT32_MAX;
+}
+
+bool posix_fill_stat(struct stat *st, const fat12_info_t *info) {
+    if (!fits_off_t(info->size)) {
+        errno = EOVERFLOW;
+        return false;
+    }
     memset(st, 0, sizeof(*st));
     st->st_mode = stat_mode(info);
     st->st_nlink = info->directory ? 2 : 1;
@@ -124,5 +135,6 @@ void posix_fill_stat(struct stat *st, const fat12_info_t *info) {
     st->st_atime = st->st_mtime;
     st->st_ctime = st->st_mtime;
     st->st_blksize = FAT12_BLOCK_SIZE;
-    st->st_blocks = (info->size + FAT12_BLOCK_SIZE - 1) / FAT12_BLOCK_SIZE;
+    st->st_blocks = (blkcnt_t) (((uint64_t) info->size + FAT12_BLOCK_SIZE - 1) / FAT12_BLOCK_SIZE);
+    return true;
 }

@@ -215,6 +215,9 @@ static int open_slot(fat12_volume_t *volume, posix_file_t *slot, const char *who
         return posix_fail_errno(refusal);
     }
     result = fat12_open(volume, &slot->file, whole, library_flags(oflag));
+    if (result == FAT12_OK) {
+        result = fat12_seek(&slot->file, 0);        /* POSIX: the offset starts at 0, O_APPEND or not */
+    }
     if (result != FAT12_OK) {
         return posix_fail(result);
     }
@@ -224,10 +227,10 @@ static int open_slot(fat12_volume_t *volume, posix_file_t *slot, const char *who
 
 static int open_locked(const char *path, int oflag) {
     fat12_volume_t *volume = posix_volume();
-    const char *whole = posix_path(path, POSIX_PATH_FIRST);
+    const char *whole = volume != NULL ? posix_path(path, POSIX_PATH_FIRST) : NULL;
     posix_file_t *slot;
 
-    if (volume == NULL || whole == NULL) {
+    if (whole == NULL) {
         return -1;
     }
     if (!access_mode_valid(oflag)) {
@@ -296,7 +299,11 @@ static uint32_t smaller(uint32_t a, uint32_t b) {
     return a < b ? a : b;
 }
 
-/* Grow the file to new_size with zeros; the position ends there */
+static fat12_result_t shorten(posix_file_t *slot, uint32_t length) {
+    fat12_result_t result = fat12_seek(&slot->file, length);
+    return result == FAT12_OK ? fat12_truncate(&slot->file) : result;
+}
+
 static fat12_result_t append_zeros(posix_file_t *slot, uint32_t new_size) {
     static const uint8_t zeros[64];
     fat12_result_t result = fat12_seek(&slot->file, fat12_size(&slot->file));
@@ -310,9 +317,22 @@ static fat12_result_t append_zeros(posix_file_t *slot, uint32_t new_size) {
     return result;
 }
 
+/* Grow the file to new_size with zeros; the position ends there. One that
+ * did not fit goes back to the size it had, so a seek far past the end
+ * cannot leave the volume full. */
+static fat12_result_t grow(posix_file_t *slot, uint32_t new_size) {
+    uint32_t size = fat12_size(&slot->file);
+    fat12_result_t result = append_zeros(slot, new_size);
+
+    if (result != FAT12_OK && fat12_size(&slot->file) > size) {
+        shorten(slot, size);
+    }
+    return result;
+}
+
 /* Before a write at an offset past the end: zeros up to it */
 static fat12_result_t fill_gap(posix_file_t *slot) {
-    fat12_result_t result = append_zeros(slot, slot->offset_past_end);
+    fat12_result_t result = grow(slot, slot->offset_past_end);
 
     return result == FAT12_OK ? set_offset(slot, slot->offset_past_end) : result;
 }
@@ -379,8 +399,14 @@ static int write_locked(int fd, const char *buffer, int length) {
     if (!slot->writable) {
         return posix_fail_errno(EBADF);
     }
+    if (length == 0) {
+        return 0;                                   /* POSIX: no effect, the gap included */
+    }
     result = write_bytes(slot, buffer, (uint32_t) length, &done);
-    return (result != FAT12_OK && done == 0) ? posix_fail(result) : (int) done;
+    if (result != FAT12_OK && (done == 0 || slot->synchronous)) {
+        return posix_fail(result);                  /* O_SYNC: written is not enough */
+    }
+    return (int) done;
 }
 
 int _write(int fd, char *buffer, int length) {
@@ -402,6 +428,16 @@ int _write(int fd, char *buffer, int length) {
 
 /* ---- lseek ---- */
 
+fat12_result_t posix_sync_written_files(void) {
+    fat12_result_t result = FAT12_OK;
+    for (int i = 0; i < FAT12_POSIX_MAX_FILES && result == FAT12_OK; i++) {
+        if (files[i].open && files[i].writable) {
+            result = fat12_file_sync(&files[i].file);
+        }
+    }
+    return result;
+}
+
 static int64_t seek_base(const posix_file_t *slot, int whence) {
     switch (whence) {
     case SEEK_SET: return 0;
@@ -417,12 +453,17 @@ static bool fits_off_t(int64_t offset) {
 
 static off_t lseek_locked(int fd, off_t offset, int whence) {
     posix_file_t *slot = file_of(fd);
+    int64_t base;
     int64_t target;
     fat12_result_t result;
     if (slot == NULL) {
         return -1;
     }
-    target = seek_base(slot, whence) + offset;
+    base = seek_base(slot, whence);
+    if ((int64_t) offset > INT64_MAX - base) {
+        return posix_fail_errno(EOVERFLOW);         /* a 64-bit off_t: the sum would overflow */
+    }
+    target = base + offset;
     if (target < 0) {
         return posix_fail_errno(EINVAL);
     }
@@ -457,8 +498,7 @@ static int fstat_locked(int fd, struct stat *st) {
         return -1;
     }
     info.size = fat12_size(&slot->file);
-    posix_fill_stat(st, &info);
-    return 0;
+    return posix_fill_stat(st, &info) ? 0 : -1;
 }
 
 static int fstat_console(struct stat *st) {
@@ -478,12 +518,22 @@ int _fstat(int fd, struct stat *st) {
     return result;
 }
 
+static int isatty_locked(int fd) {
+    if (file_of(fd) != NULL) {
+        errno = ENOTTY;
+    }
+    return 0;                                       /* EBADF from file_of() otherwise */
+}
+
 int _isatty(int fd) {
+    int result;
     if (is_stdio_fd(fd)) {
         return 1;
     }
-    errno = ENOTTY;
-    return 0;
+    posix_lock();
+    result = isatty_locked(fd);
+    posix_unlock();
+    return result;
 }
 
 /* ---- fsync ---- */
@@ -511,11 +561,6 @@ int fsync(int fd) {
 
 /* ---- ftruncate, truncate ---- */
 
-static fat12_result_t shorten(posix_file_t *slot, uint32_t length) {
-    fat12_result_t result = fat12_seek(&slot->file, length);
-    return result == FAT12_OK ? fat12_truncate(&slot->file) : result;
-}
-
 /* The offset stays where it was, past the new end if need be */
 static fat12_result_t set_length(posix_file_t *slot, uint32_t length) {
     uint32_t offset = offset_of(slot);
@@ -524,20 +569,17 @@ static fat12_result_t set_length(posix_file_t *slot, uint32_t length) {
     if (length < size) {
         result = shorten(slot, length);
     } else if (length > size) {
-        result = append_zeros(slot, length);
+        result = grow(slot, length);
     }
-    return result == FAT12_OK ? set_offset(slot, offset) : result;
+    if (result != FAT12_OK) {
+        set_offset(slot, offset);
+        return result;
+    }
+    return set_offset(slot, offset);
 }
 
-static int ftruncate_locked(int fd, off_t length) {
-    posix_file_t *slot = file_of(fd);
+static int truncate_file(posix_file_t *slot, off_t length) {
     fat12_result_t result;
-    if (slot == NULL) {
-        return -1;
-    }
-    if (!slot->writable) {
-        return posix_fail_errno(EBADF);
-    }
     if ((uint64_t) length > UINT32_MAX) {
         return posix_fail_errno(EFBIG);
     }
@@ -546,6 +588,17 @@ static int ftruncate_locked(int fd, off_t length) {
         result = fat12_file_sync(&slot->file);
     }
     return result == FAT12_OK ? 0 : posix_fail(result);
+}
+
+static int ftruncate_locked(int fd, off_t length) {
+    posix_file_t *slot = file_of(fd);
+    if (slot == NULL) {
+        return -1;
+    }
+    if (!slot->writable) {
+        return posix_fail_errno(EBADF);
+    }
+    return truncate_file(slot, length);
 }
 
 int ftruncate(int fd, off_t length) {
@@ -559,18 +612,31 @@ int ftruncate(int fd, off_t length) {
     return result;
 }
 
+/* A file of its own, not a descriptor: truncate() must work with every
+ * descriptor in use */
 static int truncate_locked(const char *path, off_t length) {
-    int fd = open_locked(path, O_WRONLY);
-    int result;
+    static posix_file_t scratch;
+    fat12_volume_t *volume = posix_volume();
+    const char *whole = volume != NULL ? posix_path(path, POSIX_PATH_FIRST) : NULL;
+    fat12_result_t result;
+    int outcome;
     int saved_errno;
-    if (fd < 0) {
+    if (whole == NULL) {
         return -1;
     }
-    result = ftruncate_locked(fd, length);
+    result = fat12_open(volume, &scratch.file, whole, FAT12_WRITE);
+    if (result != FAT12_OK) {
+        return posix_fail(result);
+    }
+    if (open_elsewhere(&scratch.file, false)) {
+        return posix_fail_errno(EBUSY);             /* nothing written through scratch: nothing to close */
+    }
+    scratch.past_end = false;
+    outcome = truncate_file(&scratch, length);
     saved_errno = errno;
-    close_locked(fd);
+    result = fat12_close(&scratch.file);
     errno = saved_errno;
-    return result;
+    return (outcome == 0 && result != FAT12_OK) ? posix_fail(result) : outcome;
 }
 
 int truncate(const char *path, off_t length) {

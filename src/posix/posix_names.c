@@ -27,18 +27,20 @@
 
 static int stat_locked(const char *path, struct stat *st) {
     fat12_volume_t *volume = posix_volume();
-    const char *whole = posix_path(path, POSIX_PATH_FIRST);
+    const char *whole = volume != NULL ? posix_path(path, POSIX_PATH_FIRST) : NULL;
     fat12_info_t info;
     fat12_result_t result;
-    if (volume == NULL || whole == NULL) {
+    if (whole == NULL) {
         return -1;
     }
-    result = fat12_stat(volume, whole, &info);
+    result = posix_sync_written_files();
+    if (result == FAT12_OK) {
+        result = fat12_stat(volume, whole, &info);
+    }
     if (result != FAT12_OK) {
         return posix_fail(result);
     }
-    posix_fill_stat(st, &info);
-    return 0;
+    return posix_fill_stat(st, &info) ? 0 : -1;
 }
 
 int _stat(const char *path, struct stat *st) {
@@ -53,9 +55,9 @@ int _stat(const char *path, struct stat *st) {
 
 static int unlink_locked(const char *path) {
     fat12_volume_t *volume = posix_volume();
-    const char *whole = posix_path(path, POSIX_PATH_FIRST);
+    const char *whole = volume != NULL ? posix_path(path, POSIX_PATH_FIRST) : NULL;
     fat12_result_t result;
-    if (volume == NULL || whole == NULL) {
+    if (whole == NULL) {
         return -1;
     }
     if (posix_is_root(whole)) {
@@ -116,7 +118,7 @@ static int remove_target(fat12_volume_t *volume, const char *from, const char *t
     if (source.directory && !same_parent(from, to)) {
         return EINVAL;                      /* the library moves files only: keep the target */
     }
-    if (posix_file_is_open(volume, to)) {
+    if (posix_file_is_open(volume, to) || (target.directory && posix_directory_is_listed(volume, to))) {
         return EBUSY;
     }
     result = target.directory ? fat12_rmdir(volume, to) : fat12_remove(volume, to);
@@ -146,13 +148,14 @@ static int existing(fat12_volume_t *volume, const char *path) {
 
 static int rename_locked(const char *old_path, const char *new_path) {
     fat12_volume_t *volume = posix_volume();
-    const char *from = posix_path(old_path, POSIX_PATH_FIRST);
-    const char *to = from != NULL ? posix_path(new_path, POSIX_PATH_SECOND) : NULL;
+    const char *from = volume != NULL ? posix_path(old_path, POSIX_PATH_FIRST) : NULL;
+    const char *to = from != NULL ? posix_path_of_new_directory(new_path, POSIX_PATH_SECOND) : NULL;
     int error;
-    if (volume == NULL || from == NULL || to == NULL) {
+    if (to == NULL) {
         return -1;
     }
-    if (posix_is_root(from) || posix_is_root(to)) {
+    if (posix_is_root(from) || posix_is_root(to) || posix_holds_current_directory(from) ||
+        posix_holds_current_directory(to)) {
         return posix_fail_errno(EBUSY);
     }
     error = strcmp(from, to) == 0 ? existing(volume, from) : rename_replacing(volume, from, to);
@@ -171,9 +174,9 @@ int rename(const char *old_path, const char *new_path) {
 
 static int mkdir_locked(const char *path) {
     fat12_volume_t *volume = posix_volume();
-    const char *whole = posix_path(path, POSIX_PATH_FIRST);
+    const char *whole = volume != NULL ? posix_path_of_new_directory(path, POSIX_PATH_FIRST) : NULL;
     fat12_result_t result;
-    if (volume == NULL || whole == NULL) {
+    if (whole == NULL) {
         return -1;
     }
     if (posix_is_root(whole)) {
@@ -195,12 +198,18 @@ int mkdir(const char *path, mode_t mode) {
 
 static int rmdir_locked(const char *path) {
     fat12_volume_t *volume = posix_volume();
-    const char *whole = posix_path(path, POSIX_PATH_FIRST);
+    const char *whole = volume != NULL ? posix_path(path, POSIX_PATH_FIRST) : NULL;
     fat12_result_t result;
-    if (volume == NULL || whole == NULL) {
+    if (whole == NULL) {
         return -1;
     }
     if (posix_is_root(whole)) {
+        return posix_fail_errno(EBUSY);
+    }
+    if (posix_path_ends_in_dot(path)) {
+        return posix_fail_errno(EINVAL);            /* POSIX: rmdir("dir/.") */
+    }
+    if (posix_holds_current_directory(whole) || posix_directory_is_listed(volume, whole)) {
         return posix_fail_errno(EBUSY);
     }
     result = fat12_rmdir(volume, whole);

@@ -426,6 +426,124 @@ static void test_names(void) {
     CHECK(pico_unlink("/mixed.txt") == 0);
 }
 
+/* Found by the sweep of 31 December 2026 */
+static void test_failed_extension_gives_the_space_back(void) {
+    struct stat st;
+    int fd = pico_open("/huge.bin", O_RDWR | O_CREAT | O_TRUNC);
+
+    CHECK(pico_write(fd, "abc", 3) == 3);
+    CHECK(pico_lseek(fd, 1, SEEK_SET) == 1);
+    CHECK_ERRNO(ftruncate(fd, 0x7fffffff), ENOSPC);
+    CHECK(pico_lseek(fd, 0, SEEK_CUR) == 1);               /* the offset is where it was */
+    CHECK(pico_fstat(fd, &st) == 0 && st.st_size == 3);
+    CHECK(pico_lseek(fd, 0x7ffffff0, SEEK_SET) == 0x7ffffff0);
+    CHECK_ERRNO(pico_write(fd, "x", 1), ENOSPC);
+    CHECK(pico_fstat(fd, &st) == 0 && st.st_size == 3);
+    CHECK(pico_lseek(fd, 10, SEEK_SET) == 10);
+    CHECK(pico_write(fd, "", 0) == 0);                     /* a write of nothing fills no gap */
+    CHECK(pico_fstat(fd, &st) == 0 && st.st_size == 3);
+    CHECK(pico_close(fd) == 0);
+    CHECK(mkdir("/roomleft", 0777) == 0 && rmdir("/roomleft") == 0);
+    CHECK(pico_unlink("/huge.bin") == 0);
+}
+
+static void test_paths_that_must_be_directories(void) {
+    struct stat st;
+
+    CHECK(make_file("/plainf.txt", "x") && mkdir("/realdir", 0777) == 0);
+    CHECK_ERRNO(pico_stat("/plainf.txt/", &st), ENOTDIR);
+    CHECK_ERRNO(pico_stat("/plainf.txt/.", &st), ENOTDIR);
+    CHECK_ERRNO(pico_stat("/plainf.txt/..", &st), ENOTDIR);
+    CHECK_ERRNO(pico_stat("/nowhere/../plainf.txt", &st), ENOENT);
+    CHECK_ERRNO(pico_unlink("/plainf.txt/"), ENOTDIR);
+    CHECK_ERRNO(pico_open("/newfile/", O_WRONLY | O_CREAT), ENOENT);
+    CHECK_ERRNO(pico_stat("/newfile", &st), ENOENT);
+    CHECK(pico_stat("/realdir/", &st) == 0 && pico_stat("/realdir/.", &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK(pico_stat("/realdir/../plainf.txt", &st) == 0);
+    CHECK(mkdir("/slashed/", 0777) == 0 && rmdir("/slashed/") == 0);
+    CHECK_ERRNO(rmdir("/realdir/."), EINVAL);
+    CHECK(rmdir("/realdir") == 0 && pico_unlink("/plainf.txt") == 0);
+}
+
+static void test_create_for_reading_what_is_there(void) {
+    int first;
+    int second;
+
+    CHECK(make_file("/shared.txt", "both"));
+    first = pico_open("/shared.txt", O_RDONLY);
+    second = pico_open("/shared.txt", O_RDONLY | O_CREAT);    /* not opened for writing on the way */
+    CHECK(first >= 0 && second >= 0);
+    CHECK_ERRNO(pico_open("/shared.txt", O_RDONLY | O_CREAT | O_EXCL), EEXIST);
+    CHECK(pico_close(first) == 0 && pico_close(second) == 0 && pico_unlink("/shared.txt") == 0);
+}
+
+static void test_stat_while_writing(void) {
+    struct stat st;
+    char buffer[8];
+    int fd = pico_open("/growing.txt", O_RDWR | O_CREAT | O_APPEND);
+
+    CHECK(pico_write(fd, "12345", 5) == 5);
+    CHECK(pico_stat("/growing.txt", &st) == 0 && st.st_size == 5);
+    CHECK(pico_close(fd) == 0);
+
+    fd = pico_open("/growing.txt", O_RDWR | O_APPEND);     /* the offset starts at 0 all the same */
+    CHECK(pico_lseek(fd, 0, SEEK_CUR) == 0);
+    CHECK(pico_read(fd, buffer, 5) == 5 && memcmp(buffer, "12345", 5) == 0);
+    CHECK(pico_close(fd) == 0 && pico_unlink("/growing.txt") == 0);
+}
+
+static void test_truncate_with_every_descriptor_in_use(void) {
+    int fds[MAX_FILES];
+    char name[32];
+
+    CHECK(make_file("/tocut.txt", "0123456789"));
+    for (int i = 0; i < MAX_FILES; i++) {
+        snprintf(name, sizeof(name), "/busy%d.txt", i);
+        fds[i] = pico_open(name, O_WRONLY | O_CREAT);
+    }
+    CHECK(truncate("/tocut.txt", 4) == 0 && size_of("/tocut.txt") == 4);
+    CHECK_ERRNO(truncate("/absent.txt", 0), ENOENT);
+    CHECK_ERRNO(truncate("/busy0.txt", 0), EBUSY);
+    for (int i = 0; i < MAX_FILES; i++) {
+        snprintf(name, sizeof(name), "/busy%d.txt", i);
+        CHECK(pico_close(fds[i]) == 0 && pico_unlink(name) == 0);
+    }
+    CHECK(pico_unlink("/tocut.txt") == 0);
+}
+
+static void test_directories_in_use(void) {
+    char buffer[32];
+    DIR *dir;
+
+    CHECK(mkdir("/inuse", 0777) == 0 && mkdir("/inuse/deep", 0777) == 0 && mkdir("/inuse/spare", 0777) == 0);
+    dir = opendir("/inuse/deep");
+    CHECK(dir != NULL);
+    CHECK_ERRNO(rmdir("/inuse/deep"), EBUSY);              /* being listed */
+    CHECK_ERRNO(rename("/inuse/spare", "/inuse/deep"), EBUSY);
+    CHECK(closedir(dir) == 0);
+
+    CHECK(chdir("/inuse/deep") == 0);
+    CHECK_ERRNO(rmdir("/inuse/deep"), EBUSY);              /* the current directory */
+    CHECK_ERRNO(rename("/inuse", "/elsewher"), EBUSY);    /* and one above it */
+    CHECK(getcwd(buffer, sizeof(buffer)) != NULL && pico_stat(".", &(struct stat) { 0 }) == 0);
+    CHECK(chdir("/") == 0);
+    CHECK(rmdir("/inuse/deep") == 0 && rmdir("/inuse/spare") == 0 && rmdir("/inuse") == 0);
+}
+
+/* 8.3 names keep no dot at the end: "A." is "A", and must not be taken for
+ * another file that is in the way */
+static void test_one_name_spelt_with_a_dot(void) {
+    CHECK(make_file("/dotted", "kept"));
+    CHECK(rename("/dotted", "/dotted.") == 0);
+    CHECK(file_holds("/DOTTED", "kept") && file_holds("/dotted.", "kept"));
+    CHECK(pico_unlink("/dotted.") == 0);
+}
+
+static void test_bad_descriptor_is_not_a_tty(void) {
+    errno = 0;
+    CHECK(pico_isatty(FIRST_FD + MAX_FILES - 1) == 0 && errno == EBADF);
+}
+
 static void test_directories(void) {
     CHECK(mkdir("/tree", 0777) == 0);
     CHECK_ERRNO(mkdir("/tree", 0777), EEXIST);
@@ -536,7 +654,7 @@ static void test_truncate(void) {
     CHECK(pico_lseek(fd, 8, SEEK_SET) == 8);
     CHECK(ftruncate(fd, 4) == 0);
     CHECK(pico_lseek(fd, 0, SEEK_CUR) == 8);               /* the offset stays, now past the end */
-    CHECK(size_of("/cut.txt") == 4 || pico_fstat(fd, &(struct stat) { 0 }) == 0);
+    CHECK(size_of("/cut.txt") == 4);
     CHECK(ftruncate(fd, 6) == 0);                          /* longer: zeros */
     CHECK(pico_lseek(fd, 0, SEEK_SET) == 0);
     CHECK(pico_read(fd, buffer, sizeof(buffer)) == 6 && memcmp(buffer, "0123\0\0", 6) == 0);
@@ -575,8 +693,16 @@ static void test_detach_closes_files(void) {
     int fd = pico_open("/leftopen.txt", O_WRONLY | O_CREAT);
 
     CHECK(pico_write(fd, "kept", 4) == 4);
+    DIR *dir = opendir("/home");
+    struct dirent entry;
+    struct dirent *result;
+
     CHECK(chdir("/home") == 0);
     CHECK(fat12_posix_detach());
+    errno = 0;
+    CHECK(readdir(dir) == NULL && errno == EBADF);         /* an error, not the end */
+    CHECK(readdir_r(dir, &entry, &result) == EBADF && result == NULL);
+    CHECK(closedir(dir) == 0);
     CHECK_ERRNO(pico_write(fd, &byte, 1), EBADF);
     CHECK_ERRNO(pico_open("/leftopen.txt", O_RDONLY), ENODEV);
 }
@@ -608,6 +734,14 @@ static void run_tests(fat12_volume_t *volume) {
     test_rename_onto_directories();
     test_files_open_twice();
     test_names();
+    test_failed_extension_gives_the_space_back();
+    test_paths_that_must_be_directories();
+    test_create_for_reading_what_is_there();
+    test_stat_while_writing();
+    test_truncate_with_every_descriptor_in_use();
+    test_directories_in_use();
+    test_one_name_spelt_with_a_dot();
+    test_bad_descriptor_is_not_a_tty();
     test_directories();
     test_current_directory();
     test_long_paths();
