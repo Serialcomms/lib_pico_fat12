@@ -240,6 +240,10 @@ cmake --build build
 
 Size: 70 KB of flash and 16 KB of RAM on RP2040, 63 KB and 17 KB on RP2350.
 
+VS Code: open `examples/flash_files` or `examples/c_library` as a folder
+with the Raspberry Pi Pico extension. lib_pico_usb_Preview must be cloned
+beside this repository.
+
 `examples/c_library`: the same disk through the C library. Each boot
 appends a line to `LOGS/BOOT.LOG` with `fopen()` and `fprintf()`, then
 lists the directory with `opendir()` on the default UART. Built the same
