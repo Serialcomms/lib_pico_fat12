@@ -160,6 +160,10 @@ fat12_result_t fat12_write(fat12_file_t *file, const void *data, uint32_t len, u
 
 /* Move to offset, 0 to the file's size */
 fat12_result_t fat12_seek(fat12_file_t *file, uint32_t offset);
+
+/* Cut the file at its position: what follows is freed. Needs FAT12_WRITE. */
+fat12_result_t fat12_truncate(fat12_file_t *file);
+
 uint32_t fat12_tell(const fat12_file_t *file);
 uint32_t fat12_size(const fat12_file_t *file);
 

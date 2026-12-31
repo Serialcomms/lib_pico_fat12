@@ -1117,6 +1117,65 @@ uint32_t fat12_size(const fat12_file_t *file) {
     return file->size;
 }
 
+static fat12_result_t update_entry(fat12_file_t *file);
+
+/* The cluster holding the last byte kept by a cut at file->position */
+static fat12_result_t locate_last_kept(fat12_file_t *file) {
+    fat12_result_t result;
+
+    file->position--;
+    result = file_locate(file, false);
+    file->position++;
+    return result;
+}
+
+/* The entry takes the new size before the clusters past it are freed (see
+ * the top of the file) */
+static fat12_result_t cut_chain(fat12_file_t *file) {
+    fat12_volume_t *v = file->volume;
+    uint16_t next = 0;
+    bool end = true;
+    fat12_result_t result = locate_last_kept(file);
+
+    if (result == FAT12_OK) {
+        result = fat_next(v, file->cluster, &next, &end);
+    }
+    if (result != FAT12_OK) {
+        return result;
+    }
+
+    file->size = file->position;
+    result = update_entry(file);
+    if (result == FAT12_OK) {
+        result = window_flush(v);
+    }
+    if (result != FAT12_OK || end) {
+        return result;
+    }
+
+    result = fat_set(v, file->cluster, FAT_END);
+    return result == FAT12_OK ? free_chain(v, next) : result;
+}
+
+fat12_result_t fat12_truncate(fat12_file_t *file) {
+    fat12_result_t result;
+
+    if (!file_usable(file, FAT12_WRITE)) {
+        return file->open ? FAT12_DENIED : FAT12_INVALID;
+    }
+    if (file->position >= file->size) {
+        return FAT12_OK;
+    }
+
+    if (file->position == 0) {
+        file->cluster = 0;
+        result = truncate_file(file);
+    } else {
+        result = cut_chain(file);
+    }
+    return result == FAT12_OK ? fat12_sync(file->volume) : result;
+}
+
 static fat12_result_t update_entry(fat12_file_t *file) {
     fat12_volume_t *v = file->volume;
     entry_ref_t ref = { .lba = file->entry_lba, .offset = file->entry_offset };

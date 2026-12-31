@@ -308,6 +308,46 @@ static void write_appends(const char *image) {
     expect_file(image, "APPEND.TXT", big, 7000);
 }
 
+/* Cut a file inside a cluster, at a cluster boundary, to nothing, and
+ * where there is nothing to cut; the freed clusters come back */
+static void cut_one(const char *image, const char *path, uint32_t from, uint32_t to) {
+    fat12_file_t file;
+    uint32_t done;
+
+    fill(big, from, 90 + to);
+    CHECK_RESULT(create_file(path, big, from), FAT12_OK);
+    CHECK_RESULT(fat12_open(&volume, &file, path, FAT12_READ | FAT12_WRITE), FAT12_OK);
+    CHECK_RESULT(fat12_seek(&file, to), FAT12_OK);
+    CHECK_RESULT(fat12_truncate(&file), FAT12_OK);
+    CHECK(fat12_size(&file) == to && fat12_tell(&file) == to);
+    CHECK_RESULT(fat12_write(&file, "tail", 4, &done), FAT12_OK);       /* the chain still takes a write */
+    CHECK_RESULT(fat12_close(&file), FAT12_OK);
+
+    memcpy(big + to, "tail", 4);
+    CHECK(file_holds(path, big, to + 4));
+    expect_file(image, path, big, to + 4);
+}
+
+static void write_truncations(const char *image) {
+    fat12_file_t file;
+    uint32_t before;
+    uint32_t after;
+
+    CHECK_RESULT(fat12_free_bytes(&volume, &before), FAT12_OK);
+    cut_one(image, "CUT1.BIN", 20000, 19999);
+    cut_one(image, "CUT2.BIN", 20000, 8192);
+    cut_one(image, "CUT3.BIN", 20000, 100);
+    cut_one(image, "CUT4.BIN", 20000, 0);
+    cut_one(image, "CUT5.BIN", 300, 300);
+    CHECK_RESULT(fat12_free_bytes(&volume, &after), FAT12_OK);
+    CHECK(before - after < 20000 + 8192 + 5 * 4096);                    /* not five whole files */
+
+    CHECK_RESULT(fat12_open(&volume, &file, "CUT1.BIN", FAT12_READ), FAT12_OK);
+    CHECK_RESULT(fat12_truncate(&file), FAT12_DENIED);
+    CHECK_RESULT(fat12_close(&file), FAT12_OK);
+    CHECK_RESULT(fat12_truncate(&file), FAT12_INVALID);
+}
+
 /* Overwrite the middle of a file, crossing a block boundary */
 static void write_in_place(const char *image) {
     fat12_file_t file;
@@ -399,6 +439,7 @@ static void write_scenario(const char *source, const char *image) {
     write_sizes(image);
     write_appends(image);
     write_in_place(image);
+    write_truncations(image);
     rename_and_remove(image);
     grow_a_directory(image);
 
