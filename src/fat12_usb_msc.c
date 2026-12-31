@@ -13,7 +13,7 @@
 
 #include <stddef.h>
 
-#include "fat12/fat12_usb_msc.h"
+#include "fat12_usb_msc.h"
 
 static bool disk_read(void *context, uint32_t lba, uint8_t *buf) {
     return usb_msc_flash_read_block(context, lba, buf);

@@ -5,6 +5,8 @@
 #
 # Usage: test/emulator/run.sh path/to/RP2350-Emulator [path/to/pico-sdk]
 # Needs:  cmake, arm-none-eabi-gcc, cc
+# FIRMWARE_OPTIONS=-DFAT12_POSIX_MULTICORE=0 builds without the mutex: the
+# two-core stage must then fail.
 
 set -e
 
@@ -18,8 +20,9 @@ mkdir -p "$WORK"
 cmake -S "$EMULATOR" -B "$WORK/emulator" -DCMAKE_BUILD_TYPE=Release -DRP2350_EMU_TESTS=OFF > /dev/null
 cmake --build "$WORK/emulator" -j --target rp2350emu > /dev/null
 
-cmake -S "$HERE" -B "$WORK/firmware" -DPICO_BOARD=pico2 > "$WORK/configure.log" 2>&1 || { cat "$WORK/configure.log"; exit 1; }
-cmake --build "$WORK/firmware" -j | grep -E 'FLASH:|RAM:' || true
+cmake -S "$HERE" -B "$WORK/firmware" -DPICO_BOARD=pico2 $FIRMWARE_OPTIONS > "$WORK/configure.log" 2>&1 || { cat "$WORK/configure.log"; exit 1; }
+cmake --build "$WORK/firmware" -j > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }
+grep -E 'FLASH:|RAM:' "$WORK/build.log" || true
 
 if "$WORK/emulator/rp2350emu" --timeout-ms 20000 --expect "ALL PASS" "$WORK/firmware/fat12_posix_test.elf" \
         > "$WORK/console.log" 2>&1; then

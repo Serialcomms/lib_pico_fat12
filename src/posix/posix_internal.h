@@ -15,7 +15,7 @@
 #include <stdbool.h>
 #include <sys/stat.h>
 
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 
 #define STDIO_FD_COUNT 3
 
@@ -43,16 +43,39 @@ int posix_fail_errno(int error_number);
 
 /* The whole path for one given to a call: the current directory put in
  * front of a relative one, "." and ".." worked out, repeated "/" removed.
- * Lower case becomes upper case, as the library stores names, and "\\"
- * becomes "/". Written to one of two buffers, so that rename() can hold two. NULL, with
+ * A path ending in "/" or "." must name a directory (ENOTDIR, ENOENT).
+ * Lower case becomes upper case, as the library stores names, "\\"
+ * becomes "/", and dots at the end of a name go: "A." is "A" on the volume.
+ * Written to one of two buffers, so that rename() can hold two. NULL, with
  * errno set, for a NULL, empty or too long path. */
 typedef enum { POSIX_PATH_FIRST, POSIX_PATH_SECOND } posix_path_buffer_t;
 
 const char *posix_path(const char *path, posix_path_buffer_t buffer);
+
+/* The same for mkdir() and the target of rename(): "new/" may name a
+ * directory that is not there yet */
+const char *posix_path_of_new_directory(const char *path, posix_path_buffer_t buffer);
+
+/* Whether the last part of a path as given is "." or ".." */
+bool posix_path_ends_in_dot(const char *path);
 bool posix_is_root(const char *whole_path);
 void posix_reset_current_directory(void);
 
-void posix_fill_stat(struct stat *st, const fat12_info_t *info);
+/* Whether a whole path is the current directory or one above it */
+bool posix_holds_current_directory(const char *whole_path);
+
+/* false, with errno EOVERFLOW, for a size that off_t cannot hold */
+bool posix_fill_stat(struct stat *st, const fat12_info_t *info);
+
+/* Sizes written through descriptors reach their directory entries, for
+ * stat() to read */
+fat12_result_t posix_sync_written_files(void);
+
+/* Whether a DIR is open on the directory at a whole path */
+bool posix_directory_is_listed(fat12_volume_t *volume, const char *whole_path);
+
+/* Every open DIR gives EBADF from now on; closedir() still frees it */
+void posix_end_all_listings(void);
 
 /* Whether the file at a whole path is open on a descriptor */
 bool posix_file_is_open(fat12_volume_t *volume, const char *whole_path);

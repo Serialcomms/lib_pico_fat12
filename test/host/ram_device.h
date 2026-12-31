@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "fat12/fat12.h"
+#include "fat12.h"
 
 #define RAM_DEVICE_MAX_BYTES    (32u * 1024u * 1024u)
 

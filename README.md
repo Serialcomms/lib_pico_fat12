@@ -28,7 +28,7 @@ target_link_libraries(my_app pico_fat12_usb_msc)     # or pico_fat12 on a device
 ```
 
 ```c
-#include "fat12/fat12_usb_msc.h"
+#include "fat12_usb_msc.h"
 
 fat12_usb_msc_t fs;
 fat12_file_t file;
@@ -54,7 +54,7 @@ target_link_libraries(my_app pico_fat12_usb_msc pico_fat12_posix)
 ```
 
 ```c
-#include "fat12/fat12_posix.h"
+#include "fat12_posix.h"
 
 fat12_usb_msc_mount(&fs, &msc, &disk, NULL);    /* or fat12_mount() */
 fat12_posix_attach(&fs.volume);
@@ -93,20 +93,28 @@ with `ENODEV`.
 |---|---|---|
 | `FAT12_POSIX_MAX_FILES` | 4 | Files open at once. More: `EMFILE`. 40 bytes each. |
 | `FAT12_POSIX_PATH_MAX` | 128 | Longest whole path with its NUL. Longer: `ENAMETOOLONG`. Three buffers of this size. |
-| `FAT12_POSIX_MULTICORE` | 0 | 1: a mutex around every call of this interface. |
+| `FAT12_POSIX_MULTICORE` | 0 | 1: a mutex around the calls of this interface that use the volume or shared state. A `DIR` is for one core. |
 
 * Names are 8.3. Any other name: `EINVAL`.
-* Paths: `/` separates. `.`, `..` and a current directory (`chdir()`) are
-  handled here. `getcwd()` and `readdir()` give upper case, as stored.
-* `lseek()` past the end is allowed. The next write fills the gap with
-  zeros.
+* Paths: `/` or `\` separates. `.`, `..` and a current directory
+  (`chdir()`) are handled here. `getcwd()` and `readdir()` give upper case,
+  as stored.
+* A path ending in `/` or `.` must name a directory: `ENOTDIR`.
+* `lseek()` past the end is allowed. The next write of one byte or more
+  fills the gap with zeros. If the gap does not fit, the file keeps its
+  size: `ENOSPC`.
+* `stat()` first syncs the files open for writing, so it gives their size
+  as written.
+* Call `fclose()` on every `FILE` before `fat12_posix_detach()`: descriptor
+  numbers are given out again after the next attach. A `DIR` left open
+  gives `EBADF`.
 * `rename()` replaces an existing file, or an empty directory with a
   directory.
 * `st_mtime` is the FAT timestamp read as UTC. `fat12_mount()`'s clock
   sets it.
 * `opendir()` takes 80 bytes from the heap, freed by `closedir()`. Nothing
   else here allocates; newlib's `FILE` buffers do.
-* 5.3 KB of code on Cortex-M33.
+* 6.9 KB of code on Cortex-M33.
 
 Differences from POSIX that remain:
 
@@ -114,12 +122,14 @@ Differences from POSIX that remain:
 |---|---|
 | `open` | A file open for writing cannot be opened again, nor a file open for reading opened for writing: `EBUSY`. |
 | `unlink`, `rename`, `truncate` | A file open on a descriptor is refused: `EBUSY`. |
+| `rmdir`, `rename` | A directory with a `DIR` open on it, the current directory and those above it are refused: `EBUSY`. |
 | `rename` | A directory cannot move to another directory: `EINVAL`. |
+| `rename` | A read-only target is not replaced: `EACCES`. |
 | `rename` | Onto an existing name: the target is removed, then the source renamed. A power cut between the two leaves only the old name. |
 | `link` | `EMLINK`. No `symlink`, `chmod`, `chown`, `utime`, `dup`, `fcntl`. |
 | `readdir` | No `.` and `..` entries. `d_ino` is 0. |
 | `fstat` | Size and type only: no times. |
-| `stat` | No owner or inode. The read-only attribute clears the write bits. The size of a file being written is the size at its last `fsync()` or `O_SYNC` write. |
+| `stat` | No owner or inode. The read-only attribute clears the write bits. |
 
 The `EBUSY` checks cover descriptors of this interface only. A file opened
 with `fat12_open()` directly is not seen: do not mix the two on one file.
@@ -228,7 +238,13 @@ cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1
 cmake --build build
 ```
 
-Size: 68 KB of flash and 17 KB of RAM on RP2040, 61 KB and 17 KB on RP2350.
+Size: 70 KB of flash and 16 KB of RAM on RP2040, 63 KB and 17 KB on RP2350.
+
+`examples/c_library`: the same disk through the C library. Each boot
+appends a line to `LOGS/BOOT.LOG` with `fopen()` and `fprintf()`, then
+lists the directory with `opendir()` on the default UART. Built the same
+way. Size: 69 KB of flash and 15 KB of RAM on RP2040, 62 KB and 15 KB on
+RP2350.
 
 ## Tests
 
@@ -261,9 +277,10 @@ it reports that one without failing.
 
 `test/posix/run.sh` builds the C library interface for the host, its
 functions renamed (`open` becomes `pico_open`): `open()` flags, errno
-values, files open twice, offsets past the end, `stat`, `rename` onto files
-and directories, the current directory, listings, truncation, a full
-volume, detach with files open. It runs on a 2 MB and an 8 MB image, which
+values, files open twice, offsets past the end and an extension that does
+not fit, `stat`, `rename` onto files and directories, paths ending in `/`
+or `.`, names spelt two ways, the current directory, directories in use,
+listings, truncation, a full volume, detach with files and a `DIR` open. It runs on a 2 MB and an 8 MB image, which
 must then pass `fsck.fat` with nothing to say.
 
 `test/emulator/run.sh` builds Pico 2 firmware with
@@ -271,7 +288,10 @@ must then pass `fsck.fat` with nothing to say.
 [RP2350-Emulator](https://github.com/Serialcomms/RP2350-Emulator):
 newlib's `fopen()`, `fprintf()`, `fgets()`, `fseek()`, `stat()`,
 `rename()`, `opendir()`, `truncate()` and `remove()` on a volume in RAM.
-It needs `arm-none-eabi-gcc`.
+Both cores then use `open`, `write`, `stat`, `rename`, `opendir`, `unlink`,
+`mkdir` and `rmdir` at once, each in its own directory, and append to one
+shared descriptor. `FIRMWARE_OPTIONS=-DFAT12_POSIX_MULTICORE=0` shows that
+stage failing without the mutex. It needs `arm-none-eabi-gcc`.
 
 Needs `cc`, `dosfstools` and `mtools`; the adapter test also needs the Pico
 SDK's register headers (`PICO_SDK_PATH`).

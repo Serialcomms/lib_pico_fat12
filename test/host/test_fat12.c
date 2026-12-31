@@ -20,7 +20,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "fat12/fat12.h"
+#include "fat12.h"
 #include "ram_device.h"
 
 /* ------------------------------------------------------------------------- */

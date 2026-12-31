@@ -23,7 +23,7 @@
 
 #include <string.h>
 
-#include "fat12/fat12.h"
+#include "fat12.h"
 
 #define NO_BLOCK                0xFFFFFFFFu
 #define ENTRY_SIZE              32u
