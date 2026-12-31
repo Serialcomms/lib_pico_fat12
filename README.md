@@ -228,7 +228,13 @@ cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1
 cmake --build build
 ```
 
-Size: 68 KB of flash and 17 KB of RAM on RP2040, 61 KB and 17 KB on RP2350.
+Size: 70 KB of flash and 16 KB of RAM on RP2040, 63 KB and 17 KB on RP2350.
+
+`examples/c_library`: the same disk through the C library. Each boot
+appends a line to `LOGS/BOOT.LOG` with `fopen()` and `fprintf()`, then
+lists the directory with `opendir()` on the default UART. Built the same
+way. Size: 67 KB of flash and 15 KB of RAM on RP2040, 61 KB and 15 KB on
+RP2350.
 
 ## Tests
 
@@ -271,7 +277,10 @@ must then pass `fsck.fat` with nothing to say.
 [RP2350-Emulator](https://github.com/Serialcomms/RP2350-Emulator):
 newlib's `fopen()`, `fprintf()`, `fgets()`, `fseek()`, `stat()`,
 `rename()`, `opendir()`, `truncate()` and `remove()` on a volume in RAM.
-It needs `arm-none-eabi-gcc`.
+Both cores then use `open`, `write`, `stat`, `rename`, `opendir`, `unlink`,
+`mkdir` and `rmdir` at once, each in its own directory, and append to one
+shared descriptor. `FIRMWARE_OPTIONS=-DFAT12_POSIX_MULTICORE=0` shows that
+stage failing without the mutex. It needs `arm-none-eabi-gcc`.
 
 Needs `cc`, `dosfstools` and `mtools`; the adapter test also needs the Pico
 SDK's register headers (`PICO_SDK_PATH`).
