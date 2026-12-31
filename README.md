@@ -9,11 +9,14 @@ so that a Pico can write files on the disk it shows a USB host.
   names are reached by their short alias (`README~1.TXT`); their long-name
   entries are skipped in listings and removed with the file.
 * Subdirectories: `mkdir`, `rmdir`, listing, paths with `/`.
-* Open, read, write, seek, append, truncate, remove, rename (a file may move
-  between directories), stat, free space, volume label and serial number.
+* Open, read, write, seek, append, truncate (on open, or at the position
+  with `fat12_truncate()`), remove, rename (a file may move between
+  directories), stat, free space, volume label and serial number.
+* Optional C library interface: `fopen()`, `open()`, `stat()`, `opendir()`
+  and the rest on a volume.
 * No allocation. One 512-byte block buffer per volume, shared by every open
   file and directory: a volume is about 580 bytes, a file 32.
-* About 5 KB of code (5.1 KB on Cortex-M0+, 5.0 KB on Cortex-M33).
+* About 5 KB of code (5.3 KB on Cortex-M0+, 5.2 KB on Cortex-M33).
 * Not thread-safe: use a volume from one thread at a time.
 
 ## Use
@@ -43,6 +46,87 @@ if (fat12_usb_msc_mount(&fs, &msc, &disk, NULL) == FAT12_OK) {
 `msc` and `disk` are lib_pico_usb's `usb_msc_t` and `usb_msc_flash_t`
 (its USING.md, section 14). Calls that can fail return a `fat12_result_t`;
 `fat12_result_string()` turns one into text.
+
+## C library interface
+
+```cmake
+target_link_libraries(my_app pico_fat12_usb_msc pico_fat12_posix)
+```
+
+```c
+#include "fat12/fat12_posix.h"
+
+fat12_usb_msc_mount(&fs, &msc, &disk, NULL);    /* or fat12_mount() */
+fat12_posix_attach(&fs.volume);
+
+FILE *log = fopen("/logs/boot.log", "a");
+fprintf(log, "boot\r\n");
+fclose(log);
+
+fat12_posix_detach();                           /* closes files left open */
+fat12_usb_msc_unmount(&fs);
+```
+
+`pico_fat12_posix` replaces the SDK's weak newlib stubs. Descriptors 0, 1
+and 2 stay on the console. One volume at a time. Without one, calls fail
+with `ENODEV`.
+
+| Header | Functions |
+|---|---|
+| `<stdio.h>` | `fopen`, `fclose`, `fread`, `fwrite`, `fprintf`, `fgets`, `fseek`, `ftell`, `fflush`, `remove`, `rename` and the rest of stdio |
+| `<fcntl.h>`, `<unistd.h>` | `open`, `close`, `read`, `write`, `lseek`, `fsync`, `ftruncate`, `truncate`, `unlink`, `rmdir`, `chdir`, `getcwd`, `isatty` |
+| `<sys/stat.h>` | `stat`, `fstat`, `mkdir` |
+| `<dirent.h>` | `opendir`, `readdir`, `readdir_r`, `rewinddir`, `telldir`, `seekdir`, `closedir` |
+
+| `open()` flag | Effect |
+|---|---|
+| `O_RDONLY`, `O_WRONLY`, `O_RDWR` | Access mode. A read or write the mode does not allow: `EBADF`. |
+| `O_CREAT` | Create if absent. The mode argument is ignored. |
+| `O_EXCL` | With `O_CREAT`: `EEXIST` if present. |
+| `O_TRUNC` | With write access: cut to 0 bytes. |
+| `O_APPEND` | Every write goes to the end. |
+| `O_SYNC`, `O_DSYNC`, `O_RSYNC` | Each write reaches the device before it returns. |
+| `O_DIRECTORY` | `EISDIR` for a directory, `ENOTDIR` for a file. Use `opendir()`. |
+| `O_NONBLOCK`, `O_NOCTTY` | None. |
+
+| Option | Default | |
+|---|---|---|
+| `FAT12_POSIX_MAX_FILES` | 4 | Files open at once. More: `EMFILE`. 40 bytes each. |
+| `FAT12_POSIX_PATH_MAX` | 128 | Longest whole path with its NUL. Longer: `ENAMETOOLONG`. Three buffers of this size. |
+| `FAT12_POSIX_MULTICORE` | 0 | 1: a mutex around every call of this interface. |
+
+* Names are 8.3. Any other name: `EINVAL`.
+* Paths: `/` separates. `.`, `..` and a current directory (`chdir()`) are
+  handled here. `getcwd()` and `readdir()` give upper case, as stored.
+* `lseek()` past the end is allowed. The next write fills the gap with
+  zeros.
+* `rename()` replaces an existing file, or an empty directory with a
+  directory.
+* `st_mtime` is the FAT timestamp read as UTC. `fat12_mount()`'s clock
+  sets it.
+* `opendir()` takes 80 bytes from the heap, freed by `closedir()`. Nothing
+  else here allocates; newlib's `FILE` buffers do.
+* 5.3 KB of code on Cortex-M33.
+
+Differences from POSIX that remain:
+
+| Call | Difference |
+|---|---|
+| `open` | A file open for writing cannot be opened again, nor a file open for reading opened for writing: `EBUSY`. |
+| `unlink`, `rename`, `truncate` | A file open on a descriptor is refused: `EBUSY`. |
+| `rename` | A directory cannot move to another directory: `EINVAL`. |
+| `rename` | Onto an existing name: the target is removed, then the source renamed. A power cut between the two leaves only the old name. |
+| `link` | `EMLINK`. No `symlink`, `chmod`, `chown`, `utime`, `dup`, `fcntl`. |
+| `readdir` | No `.` and `..` entries. `d_ino` is 0. |
+| `fstat` | Size and type only: no times. |
+| `stat` | No owner or inode. The read-only attribute clears the write bits. The size of a file being written is the size at its last `fsync()` or `O_SYNC` write. |
+
+The `EBUSY` checks cover descriptors of this interface only. A file opened
+with `fat12_open()` directly is not seen: do not mix the two on one file.
+
+`FAT12_POSIX_MULTICORE=1` lets both cores make these calls. `fat12_*()`
+calls made directly are not covered. A newlib `FILE` is not locked: keep
+each stream to one core.
 
 ## Sharing the disk with the USB host
 
@@ -105,6 +189,8 @@ second)`; with NULL they are 1 January 1980.
   disk, one of them the volume label): `FAT12_DIRECTORY_FULL`.
   Subdirectories grow.
 * `fat12_seek()` goes no further than the end of the file.
+* `fat12_truncate()` writes the new size to the entry before it frees the
+  clusters past it.
 * A directory may be renamed in place but not moved; a file may be moved.
 * Writes are ordered so that a power cut leaves something `fsck` can mend:
   an entry goes before its clusters are freed, and a directory's cluster
@@ -143,7 +229,11 @@ Size: 68 KB of flash and 17 KB of RAM on RP2040, 61 KB and 17 KB on RP2350.
 
 ```sh
 LIB_PICO_USB=path/to/lib_pico_usb_Preview test/host/run.sh
+test/posix/run.sh
+test/emulator/run.sh path/to/RP2350-Emulator [path/to/pico-sdk]
 ```
+
+Each ends with `all passed`.
 
 The library is judged by other FAT code rather than by reading back its
 own writes. `run.sh` makes images with `mkfs.fat` (64 KB to 8 MB, and a
@@ -163,6 +253,20 @@ Fourteen faults were put into the library one at a time to check that the
 tests notice; all were caught. One - a rename leaving long-name entries -
 was caught only after `fsck.fat` warnings were treated as failures, since
 it reports that one without failing.
+
+`test/posix/run.sh` builds the C library interface for the host, its
+functions renamed (`open` becomes `pico_open`): `open()` flags, errno
+values, files open twice, offsets past the end, `stat`, `rename` onto files
+and directories, the current directory, listings, truncation, a full
+volume, detach with files open. It runs on a 2 MB and an 8 MB image, which
+must then pass `fsck.fat` with nothing to say.
+
+`test/emulator/run.sh` builds Pico 2 firmware with
+`FAT12_POSIX_MULTICORE=1` and runs it on
+[RP2350-Emulator](https://github.com/Serialcomms/RP2350-Emulator):
+newlib's `fopen()`, `fprintf()`, `fgets()`, `fseek()`, `stat()`,
+`rename()`, `opendir()`, `truncate()` and `remove()` on a volume in RAM.
+It needs `arm-none-eabi-gcc`.
 
 Needs `cc`, `dosfstools` and `mtools`; the adapter test also needs the Pico
 SDK's register headers (`PICO_SDK_PATH`).
