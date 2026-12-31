@@ -21,8 +21,9 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../.. lib_pico_fat12)
 add_executable(fat12_posix_test main.c)
 
 target_compile_options(fat12_posix_test PRIVATE -Wall -Wextra)
-target_compile_definitions(fat12_posix_test PRIVATE FAT12_POSIX_MULTICORE=1)
-target_link_libraries(fat12_posix_test pico_stdlib pico_fat12_posix)
+set(FAT12_POSIX_MULTICORE 1 CACHE STRING "0 shows what the two-core test catches")
+target_compile_definitions(fat12_posix_test PRIVATE FAT12_POSIX_MULTICORE=${FAT12_POSIX_MULTICORE})
+target_link_libraries(fat12_posix_test pico_stdlib pico_multicore pico_fat12_posix)
 target_link_options(fat12_posix_test PRIVATE "-Wl,--print-memory-usage")
 
 pico_enable_stdio_uart(fat12_posix_test 1)
